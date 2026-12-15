@@ -217,12 +217,15 @@ export default function DashboardClient({ rol }: { rol: Role }) {
           {id && !contrato && <p role="status" className="notice notice-warning mb-4">Ese contrato ya no está disponible. Selecciona otro en la lista.</p>}
           <div className="collection-layout" data-selected={Boolean(contrato) || undefined}>
             <section className="card contract-picker" aria-labelledby="contratos-titulo">
-              <div className="card-pad !pb-3">
-                <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="card-pad !pb-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                   <h2 id="contratos-titulo" className="text-lg">Contratos</h2>
                   <span className="text-sm font-semibold text-muted" aria-live="polite">{resultados.length} {resultados.length === 1 ? "resultado" : "resultados"}</span>
+                  {!contrato && contratos.length > 0 && (
+                    <span className="hidden min-[1200px]:inline text-sm text-muted">Selecciona un contrato para consultar su saldo e historial.</span>
+                  )}
                 </div>
-                <div className="relative">
+                <div className="relative w-full sm:w-72">
                   <Search className="pointer-events-none absolute left-3 top-3.5 text-muted" size={17} aria-hidden />
                   <input ref={campo} id="buscar-contrato" className="input !pl-9 !pr-11" value={consulta}
                     aria-label="Buscar por placa, alias o conductor" placeholder="Placa, alias o conductor"
@@ -263,7 +266,7 @@ export default function DashboardClient({ rol }: { rol: Role }) {
               )}
             </section>
 
-            {contrato ? (
+            {contrato && (
               <section className="min-w-0 space-y-4" aria-labelledby="contrato-titulo">
                 <Link className="btn btn-text -ml-2 min-[1200px]:hidden" href="/" scroll={false}>
                   <ArrowLeft size={18} aria-hidden /> Volver a contratos
@@ -285,12 +288,6 @@ export default function DashboardClient({ rol }: { rol: Role }) {
                 <LedgerPanel key={contrato.id} contrato={contrato} rol={rol} contratos={contratos}
                   cobradores={rol === "admin" ? datos.cobradores ?? [] : []} />
               </section>
-            ) : contratos.length > 0 && (
-              <div className="collection-placeholder card">
-                <span className="item-icon item-icon-lg"><Car size={28} aria-hidden /></span>
-                <h2 className="text-xl">Selecciona un contrato</h2>
-                <p className="max-w-xs text-muted">Aquí puedes revisar la cuota, el saldo y el historial del vehículo.</p>
-              </div>
             )}
           </div>
         </>
