@@ -30,7 +30,8 @@ export async function POST(req: Request) {
     return Response.json({ error: "saldoInicial inválido (entero ≥ 0)" }, { status: 400 });
 
   const veh = await db.select().from(vehicles).where(eq(vehicles.id, vehicleId));
-  if (!veh[0]) return Response.json({ error: "moto no existe" }, { status: 404 });
+  if (!veh[0]) return Response.json({ error: "vehículo no existe" }, { status: 404 });
+  if ((veh[0].activa ?? 1) === 0) return Response.json({ error: "vehículo inactivo" }, { status: 409 });
   const cli = await db.select().from(clients).where(eq(clients.id, clientId));
   if (!cli[0]) return Response.json({ error: "el conductor no existe" }, { status: 404 });
 

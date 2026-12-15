@@ -9,7 +9,7 @@ vi.mock("@/server/authz", () => ({
 import { eq } from "drizzle-orm";
 import { db } from "@/server/db";
 import { users, clients, payments } from "@/server/db/schema";
-import { GET, PATCH, DELETE } from "@/app/api/admin/users/route";
+import { GET, PATCH, POST, DELETE } from "@/app/api/admin/users/route";
 import { auditByAccion, migrateTestDb, mkClient, mkUser } from "./helpers";
 import { nowISO, uid } from "@/lib/utils";
 
@@ -144,6 +144,33 @@ describe("PATCH /api/admin/users", () => {
     // Ni la clave "passwordHash" ni el hash real aparecen en el audit
     expect(JSON.stringify(aud)).not.toContain("passwordHash");
     expect(JSON.stringify(aud)).not.toContain(hashReal);
+  });
+
+  it("POST usa nombre del conductor y PATCH sincroniza nombre/telefono y desvincula al cambiar rol", async () => {
+    const cli = await mkClient();
+    await db.update(clients).set({ nombre: "Carlos Conductor" }).where(eq(clients.id, cli));
+    const tel = `317${String(Date.now()).slice(-7)}`;
+    const rPost = await POST(
+      new Request("http://localhost/api/admin/users", {
+        method: "POST",
+        body: JSON.stringify({ telefono: tel, password: "clave-segura-1", rol: "conductor", clientId: cli }),
+      }),
+    );
+    expect(rPost.status).toBe(200);
+    const jPost = await rPost.json();
+    const [u] = await db.select().from(users).where(eq(users.id, jPost.id));
+    expect(u.name).toBe("Carlos Conductor");
+
+    const nuevoTel = `316${String(Date.now()).slice(-7)}`;
+    expect((await crear({ userId: jPost.id, nombre: "Carlos Editado", telefono: nuevoTel })).status).toBe(200);
+    const [cSync] = await db.select().from(clients).where(eq(clients.id, cli));
+    expect(cSync.nombre).toBe("Carlos Editado");
+    expect(cSync.telefono).toBe(nuevoTel);
+
+    // Cambiar rol a cobrador desvincula al cliente automáticamente
+    expect((await crear({ userId: jPost.id, rol: "cobrador" })).status).toBe(200);
+    const [cDes] = await db.select().from(clients).where(eq(clients.id, cli));
+    expect(cDes.userId).toBeNull();
   });
 });
 

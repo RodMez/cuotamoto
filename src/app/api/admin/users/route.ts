@@ -54,15 +54,29 @@ export async function POST(req: Request) {
   const id = uid();
   try {
     db.transaction((tx) => {
-      tx.insert(users).values({
-        id,
-        name: nombre ?? telefono,
-        email: email ?? null,
-        telefono,
-        passwordHash: hash,
-        rol,
-        createdAt: nowISO(),
-      }).run();
+      let nombreFinal = nombre ?? null;
+      if (rol === "conductor" && clientId) {
+        const cli = tx.select().from(clients).where(eq(clients.id, clientId)).get();
+        if (!cli) throw new MutationError(404, "el conductor no existe");
+        if (cli.userId) throw new MutationError(409, "ese conductor ya está vinculado a otro usuario");
+        nombreFinal = nombreFinal || cli.nombre;
+      }
+      try {
+        tx.insert(users).values({
+          id,
+          name: nombreFinal ?? telefono,
+          email: email ?? null,
+          telefono,
+          passwordHash: hash,
+          rol,
+          createdAt: nowISO(),
+        }).run();
+      } catch (err) {
+        if (err instanceof Error && "code" in err && String(err.code).startsWith("SQLITE_CONSTRAINT")) {
+          throw new MutationError(409, "email o teléfono ya existe");
+        }
+        throw err;
+      }
       // El hash nunca va al audit (el helper también lo filtra por si acaso)
       audit(tx, {
         userId: me.id, accion: "crear_usuario", entidad: "users",
@@ -71,9 +85,9 @@ export async function POST(req: Request) {
       if (rol === "conductor" && clientId) {
         tx.update(clients).set({ userId: id }).where(eq(clients.id, clientId)).run();
       }
-    });
-  } catch {
-    return Response.json({ error: "email o teléfono ya existe" }, { status: 409 });
+    }, { behavior: "immediate" });
+  } catch (e) {
+    return mutationResponse(e);
   }
   return Response.json({ ok: true, id });
 }
@@ -186,11 +200,18 @@ export async function PATCH(req: Request) {
       if (Object.keys(patch).length > 0) {
         tx.update(users).set(patch).where(eq(users.id, target.id)).run();
       }
-      if (linkear !== undefined) {
-        if (linkear === null) {
-          tx.update(clients).set({ userId: null }).where(eq(clients.userId, target.id)).run();
-        } else {
+      if (linkear !== undefined || rolFinal !== "conductor") {
+        tx.update(clients).set({ userId: null }).where(eq(clients.userId, target.id)).run();
+        if (linkear && rolFinal === "conductor") {
           tx.update(clients).set({ userId: target.id }).where(eq(clients.id, linkear)).run();
+        }
+      }
+      if (rolFinal === "conductor" && linkear !== null && (patch.name || patch.telefono)) {
+        const clientSync: Partial<typeof clients.$inferInsert> = {};
+        if (patch.name) clientSync.nombre = patch.name;
+        if (patch.telefono) clientSync.telefono = patch.telefono;
+        if (Object.keys(clientSync).length > 0) {
+          tx.update(clients).set(clientSync).where(eq(clients.userId, target.id)).run();
         }
       }
       audit(tx, {

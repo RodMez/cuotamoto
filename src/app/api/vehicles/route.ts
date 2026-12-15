@@ -3,7 +3,9 @@ import { db } from "@/server/db";
 import { vehicles, contracts, clients, users } from "@/server/db/schema";
 import { and, asc, eq } from "drizzle-orm";
 import { uid, nowISO } from "@/lib/utils";
+import { editarVehiculoSchema } from "@/lib/validators";
 import { audit } from "@/server/db/audit";
+import { MutationError, mutationResponse } from "@/server/mutation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,4 +65,111 @@ export async function POST(req: Request) {
     return Response.json({ error: "placa ya existe" }, { status: 409 });
   }
   return Response.json({ ok: true, vehicle: row });
+}
+
+// PATCH /api/vehicles {vehicleId, placa?, alias?, cuotaBase?, activa?} (solo admin)
+export async function PATCH(req: Request) {
+  let me;
+  try {
+    me = await requireRole("admin");
+  } catch (res) {
+    return res as Response;
+  }
+  const parsed = editarVehiculoSchema.safeParse(await req.json().catch(() => ({})));
+  if (!parsed.success) {
+    return Response.json(
+      { error: parsed.error.issues[0]?.message ?? "datos inválidos" },
+      { status: 400 },
+    );
+  }
+  const { vehicleId, placa, alias, cuotaBase, activa } = parsed.data;
+  if (placa === undefined && alias === undefined && cuotaBase === undefined && activa === undefined) {
+    return Response.json({ error: "nada que actualizar" }, { status: 400 });
+  }
+
+  try {
+    db.transaction((tx) => {
+      const target = tx.select().from(vehicles).where(eq(vehicles.id, vehicleId)).get();
+      if (!target) throw new MutationError(404, "vehículo no existe");
+
+      if (activa === 0 && (target.activa ?? 1) !== 0) {
+        const ctActivo = tx
+          .select({ id: contracts.id })
+          .from(contracts)
+          .where(and(eq(contracts.vehicleId, vehicleId), eq(contracts.activo, 1)))
+          .limit(1)
+          .get();
+        if (ctActivo) {
+          throw new MutationError(409, "no puedes desactivar un vehículo con contrato activo");
+        }
+      }
+
+      const patch: Partial<typeof vehicles.$inferInsert> = {};
+      if (placa !== undefined) patch.placa = placa;
+      if (alias !== undefined) patch.alias = alias === "" ? null : alias;
+      if (cuotaBase !== undefined) patch.cuotaBase = cuotaBase;
+      if (activa !== undefined) patch.activa = activa;
+
+      try {
+        tx.update(vehicles).set(patch).where(eq(vehicles.id, vehicleId)).run();
+      } catch (err) {
+        if (err instanceof Error && "code" in err && String(err.code).startsWith("SQLITE_CONSTRAINT")) {
+          throw new MutationError(409, "placa ya existe");
+        }
+        throw err;
+      }
+
+      audit(tx, {
+        userId: me.id,
+        accion: "editar_vehiculo",
+        entidad: "vehicles",
+        entidadId: vehicleId,
+        antes: target,
+        despues: patch,
+      });
+    }, { behavior: "immediate" });
+  } catch (e) {
+    return mutationResponse(e);
+  }
+  return Response.json({ ok: true });
+}
+
+// DELETE /api/vehicles?id= (solo admin; bloqueado si tiene contratos asociados)
+export async function DELETE(req: Request) {
+  let me;
+  try {
+    me = await requireRole("admin");
+  } catch (res) {
+    return res as Response;
+  }
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get("id") ?? "";
+  if (!id) return Response.json({ error: "id requerido" }, { status: 400 });
+
+  try {
+    db.transaction((tx) => {
+      const target = tx.select().from(vehicles).where(eq(vehicles.id, id)).get();
+      if (!target) throw new MutationError(404, "vehículo no existe");
+      const conContrato = tx
+        .select({ id: contracts.id })
+        .from(contracts)
+        .where(eq(contracts.vehicleId, id))
+        .limit(1)
+        .get();
+      if (conContrato) {
+        throw new MutationError(409, "tiene contratos asociados, desactívalo en vez de borrarlo");
+      }
+      tx.delete(vehicles).where(eq(vehicles.id, id)).run();
+      audit(tx, {
+        userId: me.id,
+        accion: "borrar_vehiculo",
+        entidad: "vehicles",
+        entidadId: id,
+        antes: target,
+      });
+    }, { behavior: "immediate" });
+  } catch (e) {
+    return mutationResponse(e);
+  }
+  return Response.json({ ok: true });
 }

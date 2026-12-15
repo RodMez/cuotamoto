@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   crearClienteSchema,
   crearUsuarioSchema,
+  editarClienteSchema,
+  editarVehiculoSchema,
   emailSchema,
   rolSchema,
   telefonoSchema,
@@ -91,5 +93,23 @@ describe("crearClienteSchema", () => {
       false,
     );
     expect(crearClienteSchema.safeParse({ nombre: "Juan", telefono: "12" }).success).toBe(false);
+  });
+});
+
+describe("editarClienteSchema", () => {
+  it("valida campos opcionales y clientId requerido", () => {
+    expect(editarClienteSchema.safeParse({ clientId: "c1", nombre: "Ana" }).success).toBe(true);
+    expect(editarClienteSchema.safeParse({ clientId: "", nombre: "Ana" }).success).toBe(false);
+    expect(editarClienteSchema.safeParse({ clientId: "c1", telefono: "abc" }).success).toBe(false);
+  });
+});
+
+describe("editarVehiculoSchema", () => {
+  it("normaliza placa a mayúsculas y valida cuotaBase entera > 0", () => {
+    const r = editarVehiculoSchema.safeParse({ vehicleId: "v1", placa: " abc-123 ", cuotaBase: 20000, activa: 0 });
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.placa).toBe("ABC-123");
+    expect(editarVehiculoSchema.safeParse({ vehicleId: "v1", cuotaBase: 0 }).success).toBe(false);
+    expect(editarVehiculoSchema.safeParse({ vehicleId: "v1", cuotaBase: 15.5 }).success).toBe(false);
   });
 });

@@ -9,7 +9,7 @@ vi.mock("@/server/authz", () => ({
 import { eq } from "drizzle-orm";
 import { db } from "@/server/db";
 import { vehicles } from "@/server/db/schema";
-import { GET, POST } from "@/app/api/vehicles/route";
+import { DELETE, GET, PATCH, POST } from "@/app/api/vehicles/route";
 import {
   auditByAccion,
   migrateTestDb,
@@ -28,6 +28,19 @@ function post(body: unknown) {
       body: JSON.stringify(body),
     }),
   );
+}
+
+function patch(body: unknown) {
+  return PATCH(
+    new Request("http://localhost/api/vehicles", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+function del(id: string) {
+  return DELETE(new Request(`http://localhost/api/vehicles?id=${id}`, { method: "DELETE" }));
 }
 
 beforeAll(() => {
@@ -169,5 +182,71 @@ describe("POST /api/vehicles", () => {
     expect(res2.status).toBe(409);
     const json = await res2.json();
     expect(json.error).toBe("placa ya existe");
+  });
+});
+
+describe("PATCH /api/vehicles", () => {
+  it("403 si no es admin", async () => {
+    authMocks.requireRole.mockRejectedValueOnce(Response.json({ error: "sin permiso" }, { status: 403 }));
+    expect((await patch({ vehicleId: "v1", cuotaBase: 20000 })).status).toBe(403);
+    expect(authMocks.requireRole).toHaveBeenCalledWith("admin");
+  });
+
+  it("400 sin campos y 404 si el vehículo no existe", async () => {
+    const vId = await mkVehicle();
+    expect((await patch({ vehicleId: vId })).status).toBe(400);
+    expect((await patch({ vehicleId: "v-no-existe", cuotaBase: 20000 })).status).toBe(404);
+  });
+
+  it("actualiza placa, alias, cuotaBase y activa con auditoría", async () => {
+    const vId = await mkVehicle(17000);
+    const placaNueva = `upd-${Date.now().toString(36)}`;
+    const res = await patch({
+      vehicleId: vId,
+      placa: placaNueva,
+      alias: "Ruta Sur",
+      cuotaBase: 22000,
+      activa: 0,
+    });
+    expect(res.status).toBe(200);
+
+    const [row] = await db.select().from(vehicles).where(eq(vehicles.id, vId));
+    expect(row.placa).toBe(placaNueva.toUpperCase());
+    expect(row.alias).toBe("Ruta Sur");
+    expect(row.cuotaBase).toBe(22000);
+    expect(row.activa).toBe(0);
+
+    const logs = await auditByAccion("editar_vehiculo");
+    expect(logs.some((l) => l.entidadId === vId)).toBe(true);
+  });
+
+  it("409 al desactivar un vehículo con contrato activo o duplicar placa", async () => {
+    const v1 = await mkVehicle(18000);
+    const v2 = await mkVehicle(18000);
+    const cId = await mkClient();
+    await mkContract(v1, cId, { inicio: "2026-10-01" });
+
+    expect((await patch({ vehicleId: v1, activa: 0 })).status).toBe(409);
+
+    const placa1 = (await db.select().from(vehicles).where(eq(vehicles.id, v1)))[0].placa;
+    expect((await patch({ vehicleId: v2, placa: placa1 })).status).toBe(409);
+  });
+});
+
+describe("DELETE /api/vehicles", () => {
+  it("409 si tiene contratos asociados", async () => {
+    const vId = await mkVehicle();
+    const cId = await mkClient();
+    await mkContract(vId, cId, { inicio: "2026-10-01" });
+
+    expect((await del(vId)).status).toBe(409);
+  });
+
+  it("borra vehículo sin contratos y registra auditoría", async () => {
+    const vId = await mkVehicle();
+    expect((await del(vId)).status).toBe(200);
+    expect(await db.select().from(vehicles).where(eq(vehicles.id, vId))).toHaveLength(0);
+    const logs = await auditByAccion("borrar_vehiculo");
+    expect(logs.some((l) => l.entidadId === vId)).toBe(true);
   });
 });
