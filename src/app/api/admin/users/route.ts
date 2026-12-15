@@ -1,11 +1,13 @@
 import { requireRole } from "@/server/authz";
 import { db } from "@/server/db";
-import { users, clients, auditLog, payments } from "@/server/db/schema";
-import { eq, and } from "drizzle-orm";
+import { users, clients, auditLog, cajaMovimientos, payments } from "@/server/db/schema";
+import { eq, and, or } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { uid, nowISO } from "@/lib/utils";
 import { crearUsuarioSchema, editarUsuarioSchema } from "@/lib/validators";
 import { audit } from "@/server/db/audit";
+import type { Tx } from "@/server/db/ensure";
+import { MutationError, mutationResponse } from "@/server/mutation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,6 +23,14 @@ export type UsuarioAdmin = {
   cliente: { id: string; nombre: string } | null;
   borrable: boolean;
 };
+
+function tieneHistorial(id: string, conn: Pick<Tx, "select"> = db): boolean {
+  return !!(conn.select({ id: auditLog.id }).from(auditLog).where(eq(auditLog.userId, id)).limit(1).get()
+    || conn.select({ id: payments.id }).from(payments)
+      .where(or(eq(payments.createdBy, id), eq(payments.cobradorId, id))).limit(1).get()
+    || conn.select({ id: cajaMovimientos.id }).from(cajaMovimientos)
+      .where(eq(cajaMovimientos.cobradorId, id)).limit(1).get());
+}
 
 // POST /api/admin/users {nombre, telefono, email?, password, rol, clientId?}
 // rol conductor + clientId -> link a clients.userId
@@ -82,18 +92,6 @@ export async function GET() {
   const porUsuario = new Map(clis.filter((c) => c.userId).map((c) => [c.userId as string, c]));
   const lista: UsuarioAdmin[] = [];
   for (const u of all) {
-    const aud = await db
-      .select({ id: auditLog.id })
-      .from(auditLog)
-      .where(eq(auditLog.userId, u.id))
-      .limit(1);
-    const pagos = aud.length
-      ? []
-      : await db
-          .select({ id: payments.id })
-          .from(payments)
-          .where(eq(payments.createdBy, u.id))
-          .limit(1);
     const cli = porUsuario.get(u.id);
     lista.push({
       id: u.id,
@@ -104,7 +102,7 @@ export async function GET() {
       activo: u.activo ?? 1,
       createdAt: u.createdAt,
       cliente: cli ? { id: cli.id, nombre: cli.nombre } : null,
-      borrable: aud.length === 0 && pagos.length === 0,
+      borrable: !tieneHistorial(u.id),
     });
   }
   return Response.json({ users: lista });
@@ -221,8 +219,7 @@ export async function PATCH(req: Request) {
 }
 
 // DELETE /api/admin/users?id= (solo admin)
-// Solo sin historial (audit_log.user_id ni payments.created_by). Si tiene,
-// 409 "tiene historial, desactívalo".
+// La desactivación conserva el historial de pagos, auditoría y caja.
 export async function DELETE(req: Request) {
   let me;
   try {
@@ -234,29 +231,12 @@ export async function DELETE(req: Request) {
   const id = searchParams.get("id") ?? "";
   if (!id) return Response.json({ error: "id requerido" }, { status: 400 });
 
-  const rows = await db.select().from(users).where(eq(users.id, id));
-  const target = rows[0];
-  if (!target) return Response.json({ error: "usuario no existe" }, { status: 404 });
-  if (target.id === me.id)
-    return Response.json({ error: "no puedes borrarte a ti mismo" }, { status: 403 });
-
-  const aud = await db
-    .select({ id: auditLog.id })
-    .from(auditLog)
-    .where(eq(auditLog.userId, id))
-    .limit(1);
-  const pagos = aud.length
-    ? []
-    : await db
-        .select({ id: payments.id })
-        .from(payments)
-        .where(eq(payments.createdBy, id))
-        .limit(1);
-  if (aud.length > 0 || pagos.length > 0)
-    return Response.json({ error: "tiene historial, desactívalo en vez de borrarlo" }, { status: 409 });
-
   try {
     db.transaction((tx) => {
+      const target = tx.select().from(users).where(eq(users.id, id)).get();
+      if (!target) throw new MutationError(404, "usuario no existe");
+      if (target.id === me.id) throw new MutationError(403, "no puedes borrarte a ti mismo");
+      if (tieneHistorial(id, tx)) throw new MutationError(409, "tiene historial, desactívalo en vez de borrarlo");
       if (target.rol === "admin" && (target.activo ?? 1) === 1) {
         const otros = tx
           .select({ id: users.id })
@@ -265,7 +245,7 @@ export async function DELETE(req: Request) {
           .all()
           .filter((u) => u.id !== target.id);
         if (otros.length === 0)
-          throw new Error("ULTIMO_ADMIN:no puedes borrar al último administrador activo");
+          throw new MutationError(409, "no puedes borrar al último administrador activo");
       }
       tx.update(clients).set({ userId: null }).where(eq(clients.userId, target.id)).run();
       tx.delete(users).where(eq(users.id, target.id)).run();
@@ -274,12 +254,9 @@ export async function DELETE(req: Request) {
         entidadId: target.id,
         antes: { id: target.id, name: target.name, email: target.email, telefono: target.telefono, rol: target.rol },
       });
-    });
+    }, { behavior: "immediate" });
   } catch (e) {
-    const msg = (e as Error).message;
-    if (msg.startsWith("ULTIMO_ADMIN:"))
-      return Response.json({ error: msg.slice("ULTIMO_ADMIN:".length) }, { status: 409 });
-    throw e;
+    return mutationResponse(e);
   }
   return Response.json({ ok: true });
 }
