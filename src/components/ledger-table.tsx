@@ -37,8 +37,11 @@ export function LedgerTable({
             <td className="align-top">
               <time className="whitespace-nowrap font-bold" dateTime={r.fecha}>{fmtFecha(r.fecha)}</time>
               <div className="break-words text-sm text-muted">
-                Día {r.diaSeq}{r.exento && ` · Exento${r.motivo ? `: ${r.motivo}` : ""}`}
+                Día {r.diaSeq}{r.exento ? ` · Exento${r.motivo ? `: ${r.motivo}` : ""}` : ""}
               </div>
+              {!r.exento && r.motivo && (
+                <div className="break-words text-sm text-muted">Motivo: {r.motivo}</div>
+              )}
             </td>
             <td className="align-top" data-label="Cuota">
               <div>

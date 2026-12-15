@@ -75,6 +75,7 @@ export async function POST(req: Request) {
         const cambios = {
           cuotaDia: cuota, revision: dia.revision + 1,
           cuotaReferencia: !previa && me.rol === "admin" ? cuota : cuotaNormalDelDia(tx, dia),
+          ...(motivo ? { motivo } : {}),
         };
         tx.update(ledgerDays).set(cambios).where(eq(ledgerDays.id, dia.id)).run();
         audit(tx, {
@@ -151,6 +152,7 @@ export async function PATCH(req: Request) {
         if (accion && dia.exento) throw new MutationError(409, "Quita la exención manual para cambiar la cuota");
         cambios.cuotaReferencia = cuotaNormalDelDia(tx, dia);
         cambios.cuotaDia = cuota;
+        if (accion === "cuota") cambios.motivo = motivo;
       }
 
       if (accion === undefined && b.nuevaFecha !== undefined) {

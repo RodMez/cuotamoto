@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import DashboardClient from "@/app/dashboard-client";
 import { AppShell } from "@/components/app-shell";
+import { LedgerTable } from "@/components/ledger-table";
 import { fmtCOP, fmtFecha, hoyBogota } from "@/lib/utils";
 import type { Role } from "@/server/db/schema";
 
@@ -94,4 +95,26 @@ it.each(linksPorRol)("muestra la navegación de %s", (rol, links) => {
   render(<AppShell rol={rol} active={rol === "conductor" ? "/mi-cuenta" : "/"}>Contenido</AppShell>);
   const menu = within(screen.getByRole("navigation", { name: "Navegación principal" }));
   expect(menu.getAllByRole("link").map((link) => link.textContent)).toEqual(links);
+});
+
+it("muestra motivos en días con ajuste o exención y notas en pagos dentro de la tabla", () => {
+  render(
+    <LedgerTable
+      rows={[
+        {
+          diaSeq: 2, fecha: "2026-12-15", cuotaDia: 19000, exento: false,
+          motivo: "Acuerdo temporal", totalPagado: 19000, deudaAcumulada: 0, estado: "Al día",
+          pagos: [{ id: "p1", monto: 19000, metodo: "efectivo", nota: "Recibido en taller" }],
+        },
+        {
+          diaSeq: 1, fecha: "2026-12-14", cuotaDia: 0, exento: true,
+          motivo: "Mantenimiento", totalPagado: 0, deudaAcumulada: 0, estado: "Al día",
+          pagos: [],
+        },
+      ]}
+    />,
+  );
+  expect(screen.getByText("Motivo: Acuerdo temporal")).toBeVisible();
+  expect(screen.getByText(/Exento: Mantenimiento/)).toBeVisible();
+  expect(screen.getByText(/Recibido en taller/)).toBeVisible();
 });

@@ -156,6 +156,19 @@ describe("PATCH /api/ledger", () => {
     expect(dia.motivo).toBe("Ajuste");
   });
 
+  it("guarda el motivo al corregir cuota con accion cuota", async () => {
+    const hoy = hoyBogota();
+    const ct = await fixture({ inicio: hoy });
+    await ensureDays(ct, hoy);
+    expect(
+      (await patch({ contractId: ct, fecha: hoy, revision: 0, accion: "cuota", cuotaDia: 19000, motivo: "Acuerdo especial" }))
+        .status,
+    ).toBe(200);
+    const dia = (await getLedger(ct))[0];
+    expect(dia.cuotaDia).toBe(19000);
+    expect(dia.motivo).toBe("Acuerdo especial");
+  });
+
   it("mueve la fecha si no hay pagos; con pagos o duplicada lo bloquea", async () => {
     const ct = await fixture({ inicio: "2026-11-02" });
     await ensureDays(ct, "2026-11-03");
