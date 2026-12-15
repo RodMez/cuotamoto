@@ -1,7 +1,8 @@
 "use client";
-import { fmtCOP } from "@/lib/utils";
+import { fmtCOP, fmtFecha } from "@/lib/utils";
+import type { LedgerRow } from "@/server/db/ledger";
 
-export type LedgerTablePago = { id: string; monto: number; metodo: string; nota: string | null };
+export type LedgerTablePago = LedgerRow["pagos"][number];
 
 export type LedgerTableRow = {
   diaSeq: number;
@@ -13,55 +14,69 @@ export type LedgerTableRow = {
   deudaAcumulada: number;
   estado: string;
   pagos: LedgerTablePago[];
+  ajustes?: LedgerRow["ajustes"];
 };
 
-/**
- * La MISMA tabla del admin, reutilizada en la vista del conductor.
- * canEdit=false oculta el borrado (el servidor igual responde 403).
- */
 export function LedgerTable({
   rows,
-  canEdit,
-  onBorrar,
+  onPago,
+  onAnular,
+  onAjuste,
 }: {
   rows: LedgerTableRow[];
-  canEdit: boolean;
-  onBorrar?: (id: string) => void;
+  onPago?: (pago: LedgerTablePago) => void;
+  onAnular?: (pago: LedgerTablePago) => void;
+  onAjuste?: (dia: LedgerTableRow, accion: "cuota" | "eximir" | "restaurar") => void;
 }) {
   return (
-    <table className="dense w-full min-w-[580px]">
-      <thead><tr><th>Día</th><th>Fecha</th><th>Cuota</th><th className="w-[240px]">Pagos del día</th><th>Deuda</th><th>Estado</th></tr></thead>
+    <table className="dense stack-table" role="table">
+      <thead><tr><th scope="col">Fecha</th><th scope="col">Cuota</th><th scope="col">Pagos del día</th><th scope="col">Deuda</th><th scope="col">Estado</th></tr></thead>
       <tbody>
         {rows.map((r) => (
-          <tr key={r.fecha} className={r.exento ? "opacity-70" : ""}>
-            <td className="font-mono-num font-bold">{r.diaSeq}</td>
-            <td>{r.fecha}{r.exento && <div className="text-xs text-slate-400">Exento{r.motivo ? ` — ${r.motivo}` : ""}</div>}</td>
-            <td className="font-mono-num">{r.exento ? "0" : fmtCOP(r.cuotaDia)}</td>
-            <td className="font-mono-num align-top">
-              <div className="max-w-[240px]">
-                {fmtCOP(r.totalPagado)}
-                {r.pagos.length > 1 && <span className="text-xs text-sky-300"> ({r.pagos.length})</span>}
-                {r.pagos.length > 0 && (
-                  <div className="text-xs text-slate-400 mt-0.5 space-y-0.5">
-                    {r.pagos.map((p) => (
-                      <div key={p.id} className="flex gap-1 items-start leading-tight">
-                        <span
-                          className="min-w-0 flex-1 break-words [overflow-wrap:anywhere] line-clamp-2"
-                          title={p.nota ?? undefined}
-                        >
-                          {fmtCOP(p.monto)} {p.metodo}{p.nota ? ` · ${p.nota}` : ""}
-                        </span>
-                        {canEdit && (
-                          <button className="shrink-0 text-red-300 hover:text-red-200 px-1.5 py-0.5" title="Borrar pago (admin)" onClick={() => onBorrar?.(p.id)}>×</button>
-                        )}
-                      </div>
-                    ))}
+          <tr key={r.fecha}>
+            <td className="align-top">
+              <time className="whitespace-nowrap font-bold" dateTime={r.fecha}>{fmtFecha(r.fecha)}</time>
+              <div className="break-words text-sm text-muted">
+                Día {r.diaSeq}{r.exento && ` · Exento${r.motivo ? `: ${r.motivo}` : ""}`}
+              </div>
+            </td>
+            <td className="align-top" data-label="Cuota">
+              <div>
+                <span className="font-mono-num">{fmtCOP(r.exento ? 0 : r.cuotaDia)}</span>
+                {onAjuste && r.ajustes && (
+                  <div className="mt-0.5 flex flex-wrap gap-x-3">
+                    {r.ajustes.cuota && <button className="ledger-action" onClick={() => onAjuste(r, "cuota")}>Editar cuota</button>}
+                    {r.ajustes.eximir && <button className="ledger-action" onClick={() => onAjuste(r, "eximir")}>Eximir</button>}
+                    {r.ajustes.restaurar && <button className="ledger-action" onClick={() => onAjuste(r, "restaurar")}>Quitar exención</button>}
                   </div>
                 )}
               </div>
             </td>
-            <td className="font-mono-num font-bold">{fmtCOP(r.deudaAcumulada)}</td>
-            <td><span className={`badge ${r.estado === "Al día" ? "badge-ok" : "badge-pend"}`}>{r.estado === "Al día" ? "✓ Al día" : "● Pendiente"}</span></td>
+            <td className="font-mono-num align-top" data-label="Pagos del día">
+              <div className="min-w-0">
+                <strong>{fmtCOP(r.totalPagado)}</strong>
+                {r.pagos.length > 1 && <span className="text-xs text-muted"> ({r.pagos.length})</span>}
+                {r.pagos.length > 0 && (
+                  <ul className="mt-1 space-y-1 text-sm text-muted">
+                    {r.pagos.map((p) => (
+                      <li key={p.id} className="leading-tight">
+                        <span className="break-words [overflow-wrap:anywhere]">
+                          {fmtCOP(p.monto)} · {p.metodo}{p.nota ? ` · ${p.nota}` : ""}
+                        </span>
+                        {p.revision !== undefined && (onPago || onAnular) && (
+                          <div className="flex flex-wrap items-center gap-x-3">
+                            {onPago && <button className="ledger-action" onClick={() => onPago(p)}>Editar pago</button>}
+                            {onAnular && <button className="ledger-action text-negative!" onClick={() => onAnular(p)}>Anular pago</button>}
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </td>
+            <td className="font-mono-num align-top font-bold" data-label="Deuda">{fmtCOP(r.deudaAcumulada)}</td>
+            <td className="align-top" data-label="Estado"><span className={`badge ${r.estado === "Al día" ? "badge-ok" : "badge-pend"}`}>{r.estado === "Al día" ? "Al día" : "Pendiente"}</span></td>
           </tr>
         ))}
       </tbody>

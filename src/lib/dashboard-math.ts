@@ -27,8 +27,9 @@ export function panelKpis(
 ) {
   const hoy = opts.hoy ?? hoyBogota();
   const last = ledgerReciente[0];
-  const deuda = last?.deudaAcumulada ?? opts.saldoInicial ?? 0;
-  const credito = last?.credito ?? 0;
+  const saldoInicial = opts.saldoInicial ?? 0;
+  const deuda = last?.deudaAcumulada ?? Math.max(0, saldoInicial);
+  const credito = last?.credito ?? Math.max(0, -saldoInicial);
   const pend = contarDiasPendientes([...ledgerReciente].reverse());
   const mes = hoy.slice(0, 7);
   const recaudo = ledgerReciente

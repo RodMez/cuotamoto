@@ -1,8 +1,11 @@
 import { identity } from "@/server/authz";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
-import { DashboardRoot } from "./dashboard-client";
+import { AppShell } from "@/components/app-shell";
+import { LoadingPanel } from "@/components/admin/ui";
+import DashboardClient from "./dashboard-client";
 
+export const metadata = { title: "Cobros" };
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -12,16 +15,10 @@ export default async function Home() {
   if (!me) redirect("/login");
   if (me.rol === "conductor") redirect("/mi-cuenta");
   return (
-    <Suspense
-      fallback={
-        <div className="p-4 md:p-8 max-w-6xl mx-auto w-full">
-          <div className="card p-6 text-center">
-            <p className="text-sm text-slate-300">Cargando pagos…</p>
-          </div>
-        </div>
-      }
-    >
-      <DashboardRoot />
-    </Suspense>
+    <AppShell rol={me.rol} active="/">
+      <Suspense fallback={<LoadingPanel label="Cargando cobros…" />}>
+        <DashboardClient rol={me.rol} />
+      </Suspense>
+    </AppShell>
   );
 }

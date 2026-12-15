@@ -1,362 +1,300 @@
 "use client";
-import { Component, Suspense, use, useMemo, useState, type ReactNode } from "react";
+
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { signOut } from "next-auth/react";
-import { fmtCOP, hoyBogota } from "@/lib/utils";
-import { cuotaPrecargada, ledgerRecientePrimero, ordenarContratosPorDeuda, panelKpis } from "@/lib/dashboard-math";
-import { LedgerTable } from "@/components/ledger-table";
+import { useSearchParams } from "next/navigation";
+import { ArrowLeft, Bike, CalendarDays, ChevronRight, CircleDollarSign, Search, X } from "lucide-react";
+import { fmtCOP, fmtFecha, hoyBogota, hrefContrato, uid } from "@/lib/utils";
+import { ledgerRecientePrimero, panelKpis } from "@/lib/dashboard-math";
+import { LedgerTable, type LedgerTablePago, type LedgerTableRow } from "@/components/ledger-table";
+import { Empty, ErrorCarga, Field, LoadingPanel } from "@/components/admin/ui";
+import { useOperacion } from "@/components/operacion";
+import { useDatos } from "@/components/use-datos";
+import type { LedgerRow } from "@/server/db/ledger";
+import type { Role } from "@/server/db/schema";
+import { CorregirDia, CorregirPago, NuevoPago, type AjusteDia, type CobradorPago } from "./formularios-pagos";
 
-type Veh = { id: string; placa: string; alias: string | null; cuotaBase: number };
-type Ct = { id: string; vehicleId: string; clientId: string; fechaInicio: string; saldoInicial: number; omitirDomingos: number };
-type Cli = { id: string; nombre: string; telefono: string };
-type Pago = { id: string; monto: number; metodo: string; nota: string | null };
-type Row = {
-  diaSeq: number; fecha: string; cuotaDia: number; exento: boolean; motivo: string | null;
-  totalPagado: number; deudaAcumulada: number; credito: number; creditoUsado: number;
-  estado: string; pagos: Pago[];
+type Vehiculo = { id: string; placa: string; alias: string | null; cuotaBase: number };
+type Contrato = { id: string; vehicleId: string; clientId: string; fechaInicio: string; saldoInicial: number; activo: number };
+type Base = {
+  vehicles: Vehiculo[];
+  contracts: Contrato[];
+  clients: { id: string; nombre: string }[];
+  cobradores?: CobradorPago[];
 };
-type Base = { rol?: string; vehicles: Veh[]; contracts: Ct[]; clients: Cli[] };
+type ContratoVista = Contrato & { placa: string; conductor: string; vehiculo?: Vehiculo };
 
-async function fetchJSON(url: string, init?: RequestInit) {
-  let r: Response;
-  try {
-    r = await fetch(url, init);
-  } catch {
-    throw new Error("Sin conexión, reintenta");
-  }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j?.error ?? `Error ${r.status}`);
-  return j;
+function normalizar(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
 }
 
-// Cache fuera del render: cuando React descarta un render suspendido,
-// el useMemo se pierde con él y cada reintento crearía un fetch nuevo
-// (loop infinito). El Map sobrevive y la promesa resuelta se reutiliza.
-const promiseCache = new Map<string, Promise<unknown>>();
-
-function useJSON<T>(url: string): T {
-  let p = promiseCache.get(url);
-  if (!p) {
-    p = fetchJSON(url);
-    promiseCache.set(url, p);
-    p.catch(() => {
-      if (promiseCache.get(url) === p) promiseCache.delete(url);
-    });
-  }
-  return use(p as Promise<T>);
+function buscar(contrato: ContratoVista, consulta: string) {
+  const texto = normalizar(consulta);
+  const placa = texto.replace(/[^a-z0-9]/g, "");
+  return normalizar(`${contrato.placa} ${contrato.conductor} ${contrato.vehiculo?.alias ?? ""}`).includes(texto)
+    || Boolean(placa && normalizar(contrato.placa).replace(/[^a-z0-9]/g, "").includes(placa));
 }
 
-/** Invalida una URL cacheada (llamar antes de remontar tras una mutación). */
-function evictJSON(url: string) {
-  promiseCache.delete(url);
+function EstadoContrato({ activo }: { activo: number }) {
+  return <span className={activo === 1 ? "badge badge-ok" : "badge"}>{activo === 1 ? "Activo" : "Histórico"}</span>;
 }
 
-/**
- * Deuda por contrato para ordenar tabs (peor primero). Una sola promesa
- * cacheada; se invalida con refreshKey tras mutar.
- */
-function useDeudas(ids: string[], refreshKey: number): Record<string, number> {
-  const key = `deudas:${[...ids].sort().join(",")}:${refreshKey}`;
-  for (const k of [...promiseCache.keys()]) {
-    if (k.startsWith("deudas:") && k !== key) promiseCache.delete(k);
-  }
-  let p = promiseCache.get(key);
-  if (!p) {
-    p = (async () => {
-      const out: Record<string, number> = {};
-      await Promise.all(
-        ids.map(async (id) => {
-          try {
-            const j = await fetchJSON(`/api/ledger?contractId=${id}`);
-            const rows = (j.ledger ?? []) as { deudaAcumulada: number }[];
-            out[id] = rows.length ? rows[rows.length - 1].deudaAcumulada : 0;
-          } catch {
-            out[id] = 0;
-          }
-        }),
-      );
-      return out;
-    })();
-    promiseCache.set(key, p);
-    p.catch(() => {
-      if (promiseCache.get(key) === p) promiseCache.delete(key);
-    });
-  }
-  return use(p as Promise<Record<string, number>>);
-}
-
-class PanelError extends Component<
-  { children: ReactNode; onRetry?: () => void },
-  { error: Error | null }
-> {
-  state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="card p-6 text-center space-y-2">
-          <p className="font-bold">No se pudo cargar</p>
-          <p className="text-sm text-red-300">{this.state.error.message}</p>
-          <button
-            className="btn btn-ghost"
-            onClick={() => {
-              this.setState({ error: null });
-              this.props.onRetry?.();
-            }}
-          >
-            Reintentar
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
-function PanelCargando({ texto }: { texto: string }) {
-  return (
-    <div className="card p-6 text-center">
-      <p className="text-sm text-slate-300">{texto}</p>
-    </div>
-  );
-}
-
-function LedgerPanel({
-  contractId,
-  veh,
-  ct,
-  onMutated,
-}: {
-  contractId: string;
-  veh?: Veh;
-  ct?: Ct;
-  onMutated: () => void;
+function LedgerPanel({ contrato, rol, contratos, cobradores }: {
+  contrato: ContratoVista;
+  rol: Role;
+  contratos: ContratoVista[];
+  cobradores: CobradorPago[];
 }) {
-  const data = useJSON<{ ledger: Row[] }>(`/api/ledger?contractId=${contractId}`);
-  const ledgerURL = `/api/ledger?contractId=${contractId}`;
-  const ledger = useMemo(() => ledgerRecientePrimero(data.ledger ?? []), [data]);
-  const [fecha, setFecha] = useState(hoyBogota());
-  const [cuota, setCuota] = useState<string | null>(null);
-  const [modalAbierto, setModalAbierto] = useState(false);
-  const [monto, setMonto] = useState("");
-  const [metodo, setMetodo] = useState("efectivo");
-  const [nota, setNota] = useState("");
-  const [aviso, setAviso] = useState<string | null>(null);
   const hoy = hoyBogota();
-  const cuotaVal = cuotaPrecargada(cuota, veh?.cuotaBase);
+  const { datos, error, recargar } = useDatos<{ ledger: LedgerRow[] }>(`/api/ledger?contractId=${encodeURIComponent(contrato.id)}`);
+  const ledger = useMemo(() => ledgerRecientePrimero(datos?.ledger ?? []), [datos]);
+  const [fecha, setFecha] = useState(hoy);
+  const [cuotaInicial, setCuotaInicial] = useState("");
+  const [aviso, setAviso] = useState("");
+  const [modal, setModal] = useState<
+    { tipo: "nuevo"; operacionId: string }
+    | { tipo: "pago"; pago: LedgerTablePago; anular: boolean }
+    | { tipo: "dia"; dia: LedgerTableRow; accion: AjusteDia }
+    | null
+  >(null);
+  const generacion = useOperacion();
+  const esAdmin = rol === "admin";
+  const operador = esAdmin || rol === "cobrador";
+  const permiteCuotaInicial = esAdmin && (!ledger.length || fecha > ledger[0].fecha);
+  const { deuda, credito, pend, recaudo } = panelKpis(ledger, { saldoInicial: contrato.saldoInicial, hoy });
+  const diaHoy = ledger.find((dia) => dia.fecha === hoy);
 
-  const { deuda, credito, pend, mes, recaudo } = panelKpis(ledger, {
-    saldoInicial: ct?.saldoInicial,
-    hoy,
-  });
-
-  async function genDias() {
-    try {
-      await fetchJSON("/api/ledger", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contractId, fecha, cuotaDia: Number(cuotaVal) }),
-      });
-      setFecha(hoyBogota());
-      evictJSON(ledgerURL);
-      onMutated();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  }
-  async function registrarPago() {
-    if (!monto) {
-      alert("monto requerido");
-      return;
-    }
-    try {
-      await fetchJSON("/api/payments", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contractId, monto: Number(monto), metodo, nota: nota || undefined }),
-      });
-      setAviso(`Pago registrado ✓ ${fmtCOP(Number(monto))} · ${hoy}`);
-      setMonto("");
-      setNota("");
-      setModalAbierto(false);
-      evictJSON(ledgerURL);
-      onMutated();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  }
-  async function borrarPago(id: string) {
-    if (!confirm("¿Borrar este pago? (solo admin)")) return;
-    try {
-      await fetchJSON(`/api/payments?id=${id}`, { method: "DELETE" });
-      evictJSON(ledgerURL);
-      onMutated();
-    } catch (e) {
-      alert((e as Error).message);
-    }
+  function actualizar(mensaje: string) {
+    setModal(null);
+    setAviso(mensaje);
+    recargar();
   }
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <div className="card p-4"><p className="text-xs text-slate-400">DEUDA TOTAL</p><p className="font-mono-num text-xl font-bold">{fmtCOP(deuda)}</p>{credito > 0 && <p className="text-xs text-emerald-300">a favor: {fmtCOP(credito)}</p>}</div>
-        <div className="card p-4"><p className="text-xs text-slate-400">DÍAS PENDIENTES</p><p className="font-mono-num text-xl font-bold">{pend}/{ledger.length}</p></div>
-        <div className="card p-4"><p className="text-xs text-slate-400">RECAUDO {mes}</p><p className="font-mono-num text-xl font-bold">{fmtCOP(recaudo)}</p></div>
-        <button className="btn btn-accent min-h-[44px] text-lg font-bold" onClick={() => { setMonto(""); setAviso(null); setModalAbierto(true); }}>+ Abonar hoy</button>
-      </div>
-
-      <details className="card">
-        <summary className="cursor-pointer px-4 py-2 text-xs text-slate-400 hover:text-slate-200 select-none">
-          ⚙ Generar días manualmente…
-        </summary>
-        <div className="px-4 pb-4 pt-2 flex flex-wrap gap-2 items-end border-t border-white/5">
-          <div><label className="text-xs">Generar días hasta</label><input className="input" type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} /></div>
-          <div><label className="text-xs">Cuota (si crea nuevo)</label><input className="input font-mono-num" value={cuotaVal} onChange={(e) => setCuota(e.target.value)} /></div>
-          <button className="btn btn-ghost min-h-[44px]" onClick={genDias}>+ Generar días</button>
-          <p className="text-xs text-slate-400 w-full">Crea los faltantes hasta la fecha (respeta domingos y omisiones). Al registrar un pago el día se crea solo si falta.</p>
-        </div>
-      </details>
-
-      {aviso && (
-        <div className="card p-3 border border-emerald-500/40 text-sm text-emerald-300" role="status">
-          {aviso}
-        </div>
-      )}
-
-      <div className="card overflow-x-auto">
-        {ledger.length === 0 ? (
-          <div className="p-6 text-center space-y-2">
-            <p className="font-bold">Contrato sin días</p>
-            <p className="text-sm text-slate-300">Genera los días arriba o registra el primer pago.</p>
-          </div>
-        ) : (
-        <LedgerTable rows={ledger} canEdit onBorrar={borrarPago} />
-        )}
-      </div>
-      <p className="text-xs text-slate-400">Saldo corrido desde el saldo inicial: deuda = lo que falta, crédito = saldo a favor. Todo pago se aplica al día de hoy.</p>
-
-      {modalAbierto && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4" onClick={() => setModalAbierto(false)}>
-          <div className="card p-6 w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
-            <h2 className="font-bold text-lg">Abonar hoy — {hoy}</h2>
-            <p className="text-xs text-slate-400">Se aplica al día de hoy ({hoy}).</p>
-            <div className="flex gap-2">
-              <button type="button" className="btn btn-ghost min-h-[44px] flex-1 text-sm" onClick={() => setMonto(String(veh?.cuotaBase ?? 17000))}>
-                Cuota {fmtCOP(veh?.cuotaBase ?? 17000)}
+      {aviso && <p className="notice notice-ok" role="status">{aviso}</p>}
+      {error && <ErrorCarga error={error} reintentar={recargar} />}
+      {!datos && !error && <LoadingPanel label="Cargando saldo e historial…" />}
+      {datos && (
+        <>
+          <div className="balance-card">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-4 xl:grid-cols-[1.2fr_1fr_1fr]">
+              <div className="col-span-2 xl:col-span-1">
+                <dt className="metric-label">Deuda total</dt>
+                <dd className="metric-value mt-1" data-large>{fmtCOP(deuda)}</dd>
+              </div>
+              <div>
+                <dt className="metric-label">Cuota de hoy</dt>
+                <dd className="metric-value mt-1">{diaHoy ? fmtCOP(diaHoy.cuotaDia) : "—"}</dd>
+                {diaHoy?.exento && <dd className="text-sm text-[#cde1d5]">Día exento</dd>}
+              </div>
+              <div>
+                <dt className="metric-label">Saldo a favor</dt>
+                <dd className="metric-value mt-1">{fmtCOP(credito)}</dd>
+              </div>
+            </dl>
+            {operador && (
+              <button
+                className="btn btn-accent mt-5 !min-h-12 w-full sm:w-auto"
+                onClick={() => { setAviso(""); setModal({ tipo: "nuevo", operacionId: uid() }); }}
+              >
+                <CircleDollarSign size={19} aria-hidden /> Registrar pago
               </button>
-              {deuda > 0 && (
-                <button type="button" className="btn btn-ghost min-h-[44px] flex-1 text-sm" onClick={() => setMonto(String(deuda))}>
-                  Deuda {fmtCOP(deuda)}
-                </button>
-              )}
-            </div>
-            <div><label className="text-xs">Monto COP</label><input className="input font-mono-num" placeholder="17000" value={monto} onChange={(e) => setMonto(e.target.value)} /></div>
-            <div><label className="text-xs">Método</label>
-              <select className="input" value={metodo} onChange={(e) => setMetodo(e.target.value)}>
-                <option>efectivo</option><option>nequi</option><option>bancolombia</option><option>daviplata</option>
-              </select>
-            </div>
-            <div><label className="text-xs">Nota (opcional)</label><input className="input" placeholder="..." value={nota} onChange={(e) => setNota(e.target.value)} /></div>
-            <div className="flex gap-2">
-              <button className="btn btn-accent min-h-[44px] flex-1" onClick={registrarPago}>Guardar pago</button>
-              <button className="btn btn-ghost min-h-[44px]" onClick={() => setModalAbierto(false)}>Cerrar</button>
-            </div>
+            )}
           </div>
-        </div>
+
+          <section className="card overflow-hidden" aria-labelledby="historial-titulo">
+            <header className="card-pad flex flex-wrap items-baseline justify-between gap-x-5 gap-y-2">
+              <h3 className="text-lg" id="historial-titulo">Historial del contrato</h3>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
+                <span><strong className="text-ink">{pend}</strong> de {ledger.length} días pendientes</span>
+                <span>Recaudo del mes <strong className="text-ink">{fmtCOP(recaudo)}</strong></span>
+              </div>
+            </header>
+            {ledger.length ? (
+              <LedgerTable
+                rows={ledger}
+                onPago={operador ? (pago) => setModal({ tipo: "pago", pago, anular: false }) : undefined}
+                onAnular={esAdmin ? (pago) => setModal({ tipo: "pago", pago, anular: true }) : undefined}
+                onAjuste={operador ? (dia, accion) => setModal({ tipo: "dia", dia, accion }) : undefined}
+              />
+            ) : (
+              <div className="px-4 pb-4">
+                <Empty title="Sin días registrados" hint={operador ? "Puedes registrar el primer pago o generar los días." : undefined} />
+              </div>
+            )}
+          </section>
+
+          {operador && (
+            <details className="card">
+              <summary className="cursor-pointer px-4 py-3.5 font-semibold text-primary">Generar días manualmente</summary>
+              <form className="flex flex-wrap items-end gap-3 border-t border-line px-4 py-4" onSubmit={async (e) => {
+                e.preventDefault();
+                if (await generacion.guardar("/api/ledger", "POST", {
+                  contractId: contrato.id, fecha, cuotaDia: permiteCuotaInicial && cuotaInicial ? cuotaInicial : undefined,
+                })) actualizar("Días actualizados.");
+              }}>
+                <Field label="Generar hasta">
+                  <input className="input" type="date" value={fecha} required
+                    max={esAdmin ? undefined : hoy} onChange={(e) => setFecha(e.target.value)} />
+                </Field>
+                {permiteCuotaInicial && (
+                  <Field label="Cuota inicial (opcional)">
+                    <input className="input font-mono-num" type="number" min="1" step="1" inputMode="numeric"
+                      value={cuotaInicial} onChange={(e) => setCuotaInicial(e.target.value)} />
+                  </Field>
+                )}
+                <button className="btn btn-ghost" disabled={generacion.guardando}>Generar días</button>
+                {generacion.error && <p role="alert" className="notice notice-error w-full">{generacion.error}</p>}
+              </form>
+            </details>
+          )}
+        </>
+      )}
+
+      {modal?.tipo === "nuevo" && (
+        <NuevoPago contractId={contrato.id} placa={contrato.placa} conductor={contrato.conductor}
+          cuota={diaHoy?.cuotaDia ?? contrato.vehiculo?.cuotaBase ?? 17000}
+          deuda={deuda} hoy={hoy} cobradores={cobradores} operacionId={modal.operacionId}
+          onClose={() => setModal(null)} onDone={actualizar} />
+      )}
+      {modal?.tipo === "pago" && (
+        <CorregirPago pago={modal.pago} contractId={contrato.id} contratos={contratos.map((ct) => ({
+          id: ct.id, nombre: `${ct.placa} · ${ct.conductor} · ${fmtFecha(ct.fechaInicio)}`,
+        }))}
+          esAdmin={esAdmin} anular={modal.anular} onClose={() => setModal(null)} onDone={actualizar} />
+      )}
+      {modal?.tipo === "dia" && (
+        <CorregirDia dia={modal.dia} contractId={contrato.id} accion={modal.accion}
+          onClose={() => setModal(null)} onDone={actualizar} />
       )}
     </div>
   );
 }
 
-export default function DashboardClient() {
-  const base = useJSON<Base>("/api/vehicles");
-  const vehs = useMemo(() => base.vehicles ?? [], [base]);
-  const cts = useMemo(() => base.contracts ?? [], [base]);
-  const clis = useMemo(() => base.clients ?? [], [base]);
-  const esAdmin = base.rol === "admin";
-  const [contractId, setContractId] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const ids = useMemo(() => cts.map((c) => c.id), [cts]);
-  const deudas = useDeudas(ids, refreshKey);
-  const tabs = useMemo(
-    () => ordenarContratosPorDeuda(cts, deudas, (c) => vehs.find((v) => v.id === c.vehicleId)?.placa ?? c.id),
-    [cts, deudas, vehs],
-  );
-  const ct = tabs.find((c) => c.id === contractId) ?? tabs[0];
-  const activeId = ct?.id ?? null;
-  const veh = vehs.find((v) => v.id === ct?.vehicleId);
-  const cli = clis.find((c) => c.id === ct?.clientId);
+export default function DashboardClient({ rol }: { rol: Role }) {
+  const { datos, error, recargar } = useDatos<Base>("/api/vehicles");
+  const id = useSearchParams().get("contrato");
+  const [consulta, setConsulta] = useState("");
+  const campo = useRef<HTMLInputElement>(null);
+  const titulo = useRef<HTMLHeadingElement>(null);
+  const seleccionAnterior = useRef<string | null>(null);
+  const hoy = hoyBogota();
+  const contratos = useMemo(() => {
+    if (!datos) return [];
+    const motos = new Map(datos.vehicles.map((v) => [v.id, v]));
+    const clientes = new Map(datos.clients.map((c) => [c.id, c.nombre]));
+    return datos.contracts.map((ct) => {
+      const vehiculo = motos.get(ct.vehicleId);
+      return { ...ct, vehiculo, placa: vehiculo?.placa ?? "Moto sin placa", conductor: clientes.get(ct.clientId) ?? "Sin conductor" };
+    }).sort((a, b) => b.activo - a.activo || a.placa.localeCompare(b.placa) || b.fechaInicio.localeCompare(a.fechaInicio));
+  }, [datos]);
+  const contrato = contratos.find((ct) => ct.id === id);
+  const seleccionado = contrato?.id ?? null;
+  const resultados = contratos.filter((ct) => buscar(ct, consulta));
 
-  if (cts.length === 0) {
-    return (
-      <div className="p-4 md:p-8 max-w-2xl mx-auto space-y-4 w-full">
-        <h1 className="text-2xl font-bold">Pagos — CuotaMoto</h1>
-        <div className="card p-6 text-center space-y-3">
-          <p className="font-bold">Aún no hay contratos</p>
-          <p className="text-sm text-slate-300">Paso 1: crea una moto · Paso 2: crea el conductor · Paso 3: crea el contrato.</p>
-          <Link className="btn btn-primary inline-block" href="/admin">Ir a /admin</Link>
-        </div>
-      </div>
-    );
-  }
+  useEffect(() => {
+    if (seleccionAnterior.current === seleccionado) return;
+    seleccionAnterior.current = seleccionado;
+    if (window.matchMedia?.("(max-width: 1199px)").matches) window.scrollTo(0, 0);
+    if (seleccionado) titulo.current?.focus({ preventScroll: true });
+    else campo.current?.focus({ preventScroll: true });
+  }, [seleccionado]);
 
   return (
-    <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-4 w-full">
-      <header className="flex flex-wrap items-center gap-3 justify-between">
+    <>
+      <header className="page-header">
         <div>
-          <h1 className="text-2xl font-bold">Pagos — CuotaMoto</h1>
-          <p className="text-sm text-slate-300">
-            {veh ? `${veh.placa} · ${cli?.nombre ?? ""} · base ${fmtCOP(veh.cuotaBase)}` : "sin contratos"}
-            {(ct?.saldoInicial ?? 0) > 0 && ` · saldo inicial ${fmtCOP(ct!.saldoInicial)}`}
-            {ct ? ` · desde ${ct.fechaInicio}` : ""}
-          </p>
+          <h1>Cobros</h1>
+          <p>{rol === "viewer" ? "Consulta el saldo y los movimientos de cada contrato." : "Consulta el saldo de una moto y registra su pago."}</p>
         </div>
-        <nav className="flex gap-2 text-sm">
-          <Link className="btn btn-ghost min-h-[44px]" href="/pendientes">Pendientes</Link>
-          {esAdmin && <Link className="btn btn-ghost min-h-[44px]" href="/admin">Admin</Link>}
-          <button className="btn btn-ghost min-h-[44px]" onClick={() => signOut({ callbackUrl: "/login" })}>Salir</button>
-        </nav>
+        <time className="page-date" dateTime={hoy}><CalendarDays size={16} aria-hidden />{fmtFecha(hoy, "full")}</time>
       </header>
+      {!datos && !error && <LoadingPanel label="Cargando contratos…" />}
+      {error && <ErrorCarga error={error} reintentar={recargar} />}
+      {datos && (
+        <>
+          {id && !contrato && <p role="status" className="notice notice-warning mb-4">Ese contrato ya no está disponible. Selecciona otro en la lista.</p>}
+          <div className="collection-layout" data-selected={Boolean(contrato) || undefined}>
+            <section className="card contract-picker" aria-labelledby="contratos-titulo">
+              <div className="card-pad !pb-3">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 id="contratos-titulo" className="text-lg">Contratos</h2>
+                  <span className="text-sm font-semibold text-muted" aria-live="polite">{resultados.length} {resultados.length === 1 ? "resultado" : "resultados"}</span>
+                </div>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-3.5 text-muted" size={17} aria-hidden />
+                  <input ref={campo} id="buscar-contrato" className="input !pl-9 !pr-11" value={consulta}
+                    aria-label="Buscar por placa, alias o conductor" placeholder="Placa, alias o conductor"
+                    autoComplete="off" onChange={(e) => setConsulta(e.target.value)} />
+                  {consulta && (
+                    <button type="button" className="btn-icon absolute inset-y-0 right-0" aria-label="Limpiar búsqueda"
+                      onClick={() => { setConsulta(""); campo.current?.focus(); }}>
+                      <X size={16} aria-hidden />
+                    </button>
+                  )}
+                </div>
+              </div>
 
-      <div className="flex gap-2 flex-wrap">
-        {tabs.map((c) => {
-          const v = vehs.find((x) => x.id === c.vehicleId);
-          return (
-            <button key={c.id} onClick={() => setContractId(c.id)}
-              className={`btn min-h-[44px] ${c.id === activeId ? "btn-primary" : "btn-ghost"}`}>
-              {v?.placa ?? c.id.slice(0, 6)}
-            </button>
-          );
-        })}
-      </div>
+              {resultados.length ? (
+                <ul className="contract-list scroll-thin">
+                  {resultados.map((ct) => (
+                    <li key={ct.id}>
+                      <Link className="contract-link" href={hrefContrato(ct.id)} scroll={false}
+                        aria-current={ct.id === seleccionado ? "page" : undefined}>
+                        <span className="item-icon"><Bike size={20} aria-hidden /></span>
+                        <span className="min-w-0">
+                          <span className="flex flex-wrap items-center gap-1.5"><strong>{ct.placa}</strong><EstadoContrato activo={ct.activo} /></span>
+                          <span className="block break-words text-[0.95rem]">{ct.conductor}</span>
+                          <span className="block break-words text-sm text-muted">
+                            {ct.vehiculo?.alias ? `${ct.vehiculo.alias} · ` : ""}Desde {fmtFecha(ct.fechaInicio)}
+                          </span>
+                        </span>
+                        <ChevronRight className="shrink-0 text-muted" size={17} aria-hidden />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="px-4 pb-4">
+                  {contratos.length ? <Empty title="No hay coincidencias" hint="Prueba con otra placa o nombre." />
+                    : <Empty title="Aún no hay contratos" action={rol === "admin" && <Link className="btn btn-ghost" href="/admin">Ir a Administración</Link>} />}
+                </div>
+              )}
+            </section>
 
-      {activeId && (
-        <PanelError
-          key={`err-${activeId}`}
-          onRetry={() => setRefreshKey((k) => k + 1)}
-        >
-          <Suspense fallback={<PanelCargando texto="Cargando días…" />}>
-            <LedgerPanel
-              key={`${activeId}:${refreshKey}`}
-              contractId={activeId}
-              veh={veh}
-              ct={ct}
-              onMutated={() => setRefreshKey((k) => k + 1)}
-            />
-          </Suspense>
-        </PanelError>
+            {contrato ? (
+              <section className="min-w-0 space-y-4" aria-labelledby="contrato-titulo">
+                <Link className="btn btn-text -ml-2 min-[1200px]:hidden" href="/" scroll={false}>
+                  <ArrowLeft size={18} aria-hidden /> Volver a contratos
+                </Link>
+                <div className="card card-pad flex flex-wrap items-center gap-3">
+                  <span className="item-icon item-icon-lg"><Bike size={26} aria-hidden /></span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="break-words text-2xl" ref={titulo} tabIndex={-1} id="contrato-titulo">{contrato.placa}</h2>
+                      <EstadoContrato activo={contrato.activo} />
+                    </div>
+                    <p className="break-words font-semibold">{contrato.conductor}{contrato.vehiculo?.alias && ` · ${contrato.vehiculo.alias}`}</p>
+                    <p className="text-sm text-muted">
+                      Desde <time dateTime={contrato.fechaInicio}>{fmtFecha(contrato.fechaInicio)}</time>
+                      {contrato.saldoInicial !== 0 && ` · Saldo inicial ${fmtCOP(contrato.saldoInicial)}`}
+                    </p>
+                  </div>
+                </div>
+                <LedgerPanel key={contrato.id} contrato={contrato} rol={rol} contratos={contratos}
+                  cobradores={rol === "admin" ? datos.cobradores ?? [] : []} />
+              </section>
+            ) : contratos.length > 0 && (
+              <div className="collection-placeholder card">
+                <span className="item-icon item-icon-lg"><Bike size={28} aria-hidden /></span>
+                <h2 className="text-xl">Selecciona un contrato</h2>
+                <p className="max-w-xs text-muted">Aquí puedes revisar la cuota, el saldo y el historial de la moto.</p>
+              </div>
+            )}
+          </div>
+        </>
       )}
-    </div>
-  );
-}
-
-export function DashboardRoot() {
-  const [k, setK] = useState(0);
-  return (
-    <PanelError onRetry={() => setK((x) => x + 1)}>
-      <Suspense fallback={<PanelCargando texto="Cargando pagos…" />}>
-        <DashboardClient key={k} />
-      </Suspense>
-    </PanelError>
+    </>
   );
 }
