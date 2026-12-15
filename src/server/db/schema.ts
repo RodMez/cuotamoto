@@ -1,4 +1,5 @@
-import { sqliteTable, text, integer, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { index, sqliteTable, text, integer, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // Roles: admin todo, cobrador cobra, conductor solo lo suyo, viewer lectura global
 export const users = sqliteTable("users", {
@@ -54,6 +55,8 @@ export const ledgerDays = sqliteTable(
     diaSeq: integer("dia_seq").notNull(), // consecutivo de creación
     fecha: text("fecha").notNull(), // YYYY-MM-DD
     cuotaDia: integer("cuota_dia").notNull(),
+    cuotaReferencia: integer("cuota_referencia"),
+    revision: integer("revision").notNull().default(0),
     exento: integer("exento").notNull().default(0),
     motivo: text("motivo"),
     createdAt: text("created_at").notNull(),
@@ -72,6 +75,7 @@ export const omisiones = sqliteTable(
     contractId: text("contract_id").notNull(),
     fecha: text("fecha").notNull(), // YYYY-MM-DD
     motivo: text("motivo"),
+    cuotaAnterior: integer("cuota_anterior"),
     createdAt: text("created_at").notNull(),
   },
   (t) => [uniqueIndex("uq_omision_contract_fecha").on(t.contractId, t.fecha)],
@@ -87,7 +91,39 @@ export const payments = sqliteTable("payments", {
   nota: text("nota"),
   createdBy: text("created_by"),
   createdAt: text("created_at").notNull(),
-});
+  cobradorId: text("cobrador_id").references(() => users.id),
+  anuladoEn: text("anulado_en"),
+  revision: integer("revision").notNull().default(0),
+  operacionId: text("operacion_id"),
+  huellaOperacion: text("huella_operacion"),
+}, (t) => [
+  uniqueIndex("uq_payment_operacion").on(t.createdBy, t.operacionId),
+  index("idx_payment_contrato_fecha").on(t.contractId, t.fecha),
+]);
+
+// Los importes conservan su signo. Los ajustes y las reversiones se añaden al historial.
+export const cajaMovimientos = sqliteTable("caja_movimientos", {
+  id: text("id").primaryKey(),
+  cobradorId: text("cobrador_id").notNull().references(() => users.id),
+  tipo: text("tipo", {
+    enum: ["apertura", "cobro", "ajuste_pago", "anulacion_pago", "entrega", "reversion_entrega"],
+  }).notNull(),
+  monto: integer("monto").notNull(),
+  fecha: text("fecha").notNull(),
+  creadoEn: text("creado_en").notNull(),
+  actorId: text("actor_id").notNull(),
+  pagoId: text("pago_id").references(() => payments.id),
+  entregaId: text("entrega_id"),
+  motivo: text("motivo"),
+  operacionId: text("operacion_id"),
+  huellaOperacion: text("huella_operacion"),
+}, (t) => [
+  uniqueIndex("uq_caja_apertura").on(t.cobradorId).where(sql`${t.tipo} = 'apertura'`),
+  uniqueIndex("uq_caja_cobro").on(t.pagoId).where(sql`${t.tipo} = 'cobro'`),
+  uniqueIndex("uq_caja_entrega_revertida").on(t.entregaId),
+  uniqueIndex("uq_caja_operacion").on(t.actorId, t.operacionId),
+  index("idx_caja_movimientos_fecha").on(t.cobradorId, t.fecha, t.creadoEn),
+]);
 
 // Intentos de login para rate limit (identificador = email o teléfono normalizado)
 export const loginAttempts = sqliteTable("login_attempts", {
