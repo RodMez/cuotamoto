@@ -1,9 +1,10 @@
 import { identity, requireRole } from "@/server/authz";
 import { db } from "@/server/db";
-import { omisiones, contracts, clients, ledgerDays, payments } from "@/server/db/schema";
-import { eq, and } from "drizzle-orm";
+import { omisiones, contracts, clients, ledgerDays } from "@/server/db/schema";
+import { eq, and, sql } from "drizzle-orm";
 import { uid, nowISO, esFechaValida } from "@/lib/utils";
 import { audit } from "@/server/db/audit";
+import { cuotaNormalDelDia, tienePagosVigentes } from "@/server/db/dias";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,31 +47,33 @@ export async function POST(req: Request) {
   if (fecha < ct[0].fechaInicio)
     return Response.json({ error: "fecha anterior al inicio" }, { status: 400 });
 
-  const pays = await db
-    .select({ id: payments.id })
-    .from(payments)
-    .where(and(eq(payments.contractId, contractId), eq(payments.fecha, fecha)));
-
   const omiId = uid();
+  let tienePagos: boolean;
   try {
-    db.transaction((tx) => {
-      tx.insert(omisiones).values({ id: omiId, contractId, fecha, motivo, createdAt: nowISO() }).run();
-      // Si el día ya existe y no tiene pagos, eximirlo en el acto
-      if (pays.length === 0) {
+    tienePagos = db.transaction((tx) => {
+      const conPago = tienePagosVigentes(tx, contractId, fecha);
+      const filtro = and(eq(ledgerDays.contractId, contractId), eq(ledgerDays.fecha, fecha));
+      const dia = tx.select().from(ledgerDays).where(filtro).get();
+      tx.insert(omisiones).values({
+        id: omiId, contractId, fecha, motivo, createdAt: nowISO(),
+        cuotaAnterior: dia && !dia.exento && dia.cuotaDia > 0 ? dia.cuotaDia : null,
+      }).run();
+      if (dia && !conPago) {
         tx.update(ledgerDays)
-          .set({ cuotaDia: 0, exento: 1, motivo })
-          .where(and(eq(ledgerDays.contractId, contractId), eq(ledgerDays.fecha, fecha)))
+          .set({ cuotaDia: 0, exento: 1, motivo, cuotaReferencia: cuotaNormalDelDia(tx, dia), revision: dia.revision + 1 })
+          .where(filtro)
           .run();
       }
       audit(tx, {
         userId: me.id, accion: "crear_omision", entidad: "omisiones",
         entidadId: omiId, despues: { contractId, fecha, motivo },
       });
-    });
+      return conPago;
+    }, { behavior: "immediate" });
   } catch {
     return Response.json({ error: "fecha ya omitida" }, { status: 409 });
   }
-  if (pays.length > 0)
+  if (tienePagos)
     return Response.json({ ok: true, aviso: "el día tiene pagos: queda registrado pero conserva su cuota" });
   return Response.json({ ok: true });
 }
@@ -96,6 +99,8 @@ export async function DELETE(req: Request) {
     tx.delete(omisiones)
       .where(and(eq(omisiones.contractId, contractId), eq(omisiones.fecha, fecha)))
       .run();
+    tx.update(ledgerDays).set({ revision: sql`${ledgerDays.revision} + 1` })
+      .where(and(eq(ledgerDays.contractId, contractId), eq(ledgerDays.fecha, fecha))).run();
     audit(tx, {
       userId: me.id, accion: "borrar_omision", entidad: "omisiones",
       entidadId: rows[0].id, antes: rows[0],

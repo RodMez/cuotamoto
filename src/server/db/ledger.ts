@@ -1,7 +1,10 @@
 import { db } from "./index";
-import { ledgerDays, payments, contracts } from "./schema";
-import { eq, asc } from "drizzle-orm";
+import { ledgerDays, payments, contracts, omisiones, vehicles } from "./schema";
+import { and, eq, asc, isNull } from "drizzle-orm";
 import { contarDiasPendientes } from "@/lib/pendientes";
+import { hoyBogota } from "@/lib/utils";
+import type { Identity } from "@/server/authz";
+import { exencionAutomatica, puedeCorregirDia } from "./dias";
 
 export type LedgerRow = {
   diaSeq: number;
@@ -18,7 +21,8 @@ export type LedgerRow = {
   /** Cuánto del crédito previo cubrió la cuota de hoy. */
   creditoUsado: number;
   estado: "Al día" | "Pendiente";
-  pagos: { id: string; monto: number; metodo: string; nota: string | null }[];
+  ajustes?: { revision: number; cuota: boolean; eximir: boolean; restaurar: boolean; cuotaAnterior: number | null; cuotaNormal: number };
+  pagos: { id: string; monto: number; metodo: string; nota: string | null; revision?: number }[];
 };
 
 /**
@@ -29,7 +33,7 @@ export type LedgerRow = {
  * Los exentos (cuota 0) conservan el crédito.
  * Invariante: todo pago tiene su día (la API lo garantiza).
  */
-export async function getLedger(contractId: string): Promise<LedgerRow[]> {
+export async function getLedger(contractId: string, operador?: Identity, hoy = hoyBogota()): Promise<LedgerRow[]> {
   const ct = await db
     .select()
     .from(contracts)
@@ -44,7 +48,15 @@ export async function getLedger(contractId: string): Promise<LedgerRow[]> {
   const pays = await db
     .select()
     .from(payments)
-    .where(eq(payments.contractId, contractId));
+    .where(and(eq(payments.contractId, contractId), isNull(payments.anuladoEn)));
+
+  const rol = operador?.rol;
+  const puedeEditar = rol === "admin" || rol === "cobrador";
+  const manuales = puedeEditar ? await db.select().from(omisiones).where(eq(omisiones.contractId, contractId)) : [];
+  const porFecha = new Map(manuales.map((m) => [m.fecha, m]));
+  const moto = puedeEditar && ct[0] ? db.select({ base: vehicles.cuotaBase }).from(vehicles)
+    .where(eq(vehicles.id, ct[0].vehicleId)).get() : undefined;
+  let referencia = moto?.base ?? 17000;
 
   const byFecha = new Map<string, typeof pays>();
   for (const p of pays) {
@@ -56,6 +68,11 @@ export async function getLedger(contractId: string): Promise<LedgerRow[]> {
   let saldo = ct[0]?.saldoInicial ?? 0;
   return days.map((d) => {
     const lista = byFecha.get(d.fecha) ?? [];
+    referencia = d.cuotaReferencia ?? (d.exento === 0 && d.cuotaDia > 0 ? d.cuotaDia : referencia);
+    const omision = porFecha.get(d.fecha);
+    const puedeAjustar = rol && puedeCorregirDia(rol, d.fecha, hoy);
+    const puedeEximir = puedeAjustar && (rol === "admin" || lista.length === 0);
+    const manual = !!omision || (d.motivo !== "Domingo" && !exencionAutomatica(d.fecha, ct[0]?.omitirDomingos ?? 0));
     const total = lista.reduce((a: number, p: typeof pays[number]) => a + p.monto, 0);
     const creditoAntes = Math.max(0, -saldo);
     saldo = saldo + d.cuotaDia - total;
@@ -71,11 +88,17 @@ export async function getLedger(contractId: string): Promise<LedgerRow[]> {
       credito: Math.max(0, -saldo),
       creditoUsado: Math.min(creditoAntes, d.cuotaDia),
       estado: saldo <= 0 ? ("Al día" as const) : ("Pendiente" as const),
+      ...(puedeAjustar && { ajustes: {
+        revision: d.revision, cuota: d.exento === 0, eximir: !!puedeEximir && d.exento === 0,
+        restaurar: !!puedeEximir && d.exento === 1 && manual,
+        cuotaAnterior: omision?.cuotaAnterior ?? null, cuotaNormal: referencia,
+      } }),
       pagos: lista.map((p) => ({
         id: p.id,
         monto: p.monto,
         metodo: p.metodo,
         nota: p.nota,
+        ...(rol === "admin" || (rol === "cobrador" && p.createdBy === operador?.id) ? { revision: p.revision } : {}),
       })),
     };
   });

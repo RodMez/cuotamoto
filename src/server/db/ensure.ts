@@ -1,16 +1,22 @@
 import { db } from "./index";
 import { ledgerDays, contracts, vehicles, omisiones } from "./schema";
-import { eq, and } from "drizzle-orm";
-import { uid, nowISO, esDomingo, esFechaValida } from "@/lib/utils";
+import { and, desc, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { uid, nowISO, esDomingo, esFechaValida, sumarDias } from "@/lib/utils";
 
 /** Tipo del `tx` de db.transaction (better-sqlite3: síncrono). */
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-const addDays = (fecha: string, n: number) => {
-  const d = new Date(fecha + "T12:00:00");
-  d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
-};
+export function referenciaCuota(tx: Tx, contractId: string, vehicleId: string, antesDe?: string): number {
+  const referencia = sql<number>`coalesce(${ledgerDays.cuotaReferencia},
+    case when ${ledgerDays.exento} = 0 and ${ledgerDays.cuotaDia} > 0 then ${ledgerDays.cuotaDia} end)`;
+  const anterior = tx.select({ cuota: referencia }).from(ledgerDays).where(and(
+    eq(ledgerDays.contractId, contractId),
+    isNotNull(referencia),
+    antesDe ? lt(ledgerDays.fecha, antesDe) : undefined,
+  )).orderBy(desc(ledgerDays.fecha), desc(ledgerDays.diaSeq)).limit(1).get();
+  if (anterior) return anterior.cuota;
+  return tx.select({ cuota: vehicles.cuotaBase }).from(vehicles).where(eq(vehicles.id, vehicleId)).get()?.cuota ?? 17000;
+}
 
 /**
  * SÍNCRONA a propósito: drizzle+better-sqlite3 serializa las transacciones
@@ -22,36 +28,33 @@ function ensureDaysTx(
   contractId: string,
   hastaFecha: string,
   cuotaDefault?: number,
+  garantizarFecha = false,
 ): number {
   if (!esFechaValida(hastaFecha)) throw new Error("fecha inválida (YYYY-MM-DD)");
   const ct = tx.select().from(contracts).where(eq(contracts.id, contractId)).get();
   if (!ct) throw new Error("contrato no existe");
-  if (hastaFecha < ct.fechaInicio) return 0;
+  if (hastaFecha < ct.fechaInicio) {
+    if (garantizarFecha) throw new Error("el contrato aún no inicia en esa fecha");
+    return 0;
+  }
 
   const days = tx.select().from(ledgerDays).where(eq(ledgerDays.contractId, contractId)).all();
   const existentes = new Set(days.map((d) => d.fecha));
   const maxSeq = days.reduce((m, d) => Math.max(m, d.diaSeq), 0);
   const maxFecha = days.reduce((m, d) => (d.fecha > m ? d.fecha : m), "");
-  const desde = maxFecha && maxFecha >= ct.fechaInicio ? addDays(maxFecha, 1) : ct.fechaInicio;
+  let desde = maxFecha && maxFecha >= ct.fechaInicio ? sumarDias(maxFecha, 1) : ct.fechaInicio;
+  const cubrirHueco = garantizarFecha && hastaFecha < desde && !existentes.has(hastaFecha);
+  if (cubrirHueco) desde = hastaFecha;
+  if (desde > hastaFecha) return 0;
 
   const omis = tx.select().from(omisiones).where(eq(omisiones.contractId, contractId)).all();
   const omisMap = new Map(omis.map((o) => [o.fecha, o.motivo]));
 
-  let base = cuotaDefault;
-  if (base === undefined) {
-    const ordenados = [...days].sort((a, b) =>
-      a.fecha === b.fecha ? a.diaSeq - b.diaSeq : a.fecha < b.fecha ? -1 : 1,
-    );
-    base = ordenados.length ? ordenados[ordenados.length - 1].cuotaDia : undefined;
-  }
-  if (base === undefined) {
-    const veh = tx.select().from(vehicles).where(eq(vehicles.id, ct.vehicleId)).get();
-    base = veh?.cuotaBase ?? 17000;
-  }
+  const base = cuotaDefault ?? referenciaCuota(tx, contractId, ct.vehicleId, desde);
 
   let seq = maxSeq;
   let creados = 0;
-  for (let f = desde; f <= hastaFecha; f = addDays(f, 1)) {
+  for (let f = desde; f <= hastaFecha; f = sumarDias(f, 1)) {
     if (existentes.has(f)) continue;
     const motivoOmi = omisMap.get(f) ?? null;
     const domingoOmi = ct.omitirDomingos === 1 && esDomingo(f);
@@ -64,6 +67,7 @@ function ensureDaysTx(
         diaSeq: seq,
         fecha: f,
         cuotaDia: exento ? 0 : base,
+        cuotaReferencia: base,
         exento: exento ? 1 : 0,
         motivo: motivoOmi ?? (domingoOmi ? "Domingo" : null),
         createdAt: nowISO(),
@@ -87,6 +91,11 @@ export function ensureDays(contractId: string, hastaFecha: string, cuotaDefault?
 /** Generación + inserto extra dentro de UNA transacción del llamador. */
 export function ensureDaysInTx(tx: Tx, contractId: string, hastaFecha: string): number {
   return ensureDaysTx(tx, contractId, hastaFecha);
+}
+
+/** Un pago siempre requiere su fecha, incluso si ya hay días posteriores. */
+export function ensurePaymentDayInTx(tx: Tx, contractId: string, fecha: string): void {
+  ensureDaysTx(tx, contractId, fecha, undefined, true);
 }
 
 /** ¿Existe el día (contractId, fecha)? */

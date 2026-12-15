@@ -24,6 +24,12 @@ export const hoyBogota = () =>
 export const esDomingo = (fecha: string) =>
   new Date(fecha + "T12:00:00").getDay() === 0;
 
+export function sumarDias(fecha: string, dias: number): string {
+  const dia = new Date(`${fecha}T12:00:00Z`);
+  dia.setUTCDate(dia.getUTCDate() + dias);
+  return dia.toISOString().slice(0, 10);
+}
+
 // Fecha calendario real YYYY-MM-DD (rechaza 2026-02-31, que Date.parse acepta)
 export const esFechaValida = (f: string) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) return false;

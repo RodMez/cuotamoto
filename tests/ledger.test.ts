@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { execSync } from "node:child_process";
 import { db } from "@/server/db";
-import { vehicles, clients, contracts, ledgerDays, payments, omisiones } from "@/server/db/schema";
+import { vehicles, clients, contracts, ledgerDays, payments, omisiones, cajaMovimientos } from "@/server/db/schema";
 import { getLedger, summarize } from "@/server/db/ledger";
 import { ensureDays } from "@/server/db/ensure";
 import { uid, nowISO, esFechaValida } from "@/lib/utils";
@@ -41,6 +41,7 @@ async function pay(contractId: string, fecha: string, monto: number) {
 beforeAll(async () => {
   execSync("node scripts/migrate.mjs", { stdio: "pipe" });
   // Limpia tablas de dominio (conserva users/admin)
+  await db.delete(cajaMovimientos);
   await db.delete(payments);
   await db.delete(ledgerDays);
   await db.delete(omisiones);
