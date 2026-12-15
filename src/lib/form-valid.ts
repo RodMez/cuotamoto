@@ -1,7 +1,8 @@
 /** Validaciones de formularios (réplica exacta de Forms.tsx). */
 
-export function isValidMoto(placa: string, cuota: string): boolean {
-  return placa.trim().length >= 4 && Number(cuota) > 0;
+export function isValidVehiculo(placa: string, cuota: string): boolean {
+  const n = Number(cuota);
+  return placa.trim().length >= 4 && Number.isInteger(n) && n > 0;
 }
 
 export function isValidCliente(nombre: string, tel: string): boolean {
@@ -9,18 +10,20 @@ export function isValidCliente(nombre: string, tel: string): boolean {
 }
 
 export function isValidUsuario(tel: string, pass: string, rol: string, link: string): boolean {
-  return tel.trim().length >= 5 && pass.length >= 4 && (rol !== "conductor" || link !== "");
+  return tel.trim().length >= 5 && pass.length >= 8 && (rol !== "conductor" || link !== "");
 }
 
-/** Motos sin contrato activo (wizard paso 1). */
-export function motosLibres<V extends { id: string }, C extends { vehicleId: string; activo: number }>(
-  vehs: V[],
-  cts: C[],
-): V[] {
-  return vehs.filter((v) => !cts.some((c) => c.vehicleId === v.id && c.activo === 1));
+/** Vehículos activos sin contrato activo (wizard paso 1). */
+export function vehiculosLibres<
+  V extends { id: string; activa?: number },
+  C extends { vehicleId: string; activo: number },
+>(vehs: V[], cts: C[]): V[] {
+  return vehs.filter(
+    (v) => (v.activa ?? 1) !== 0 && !cts.some((c) => c.vehicleId === v.id && c.activo === 1),
+  );
 }
 
-/** ¿Puede el wizard avanzar desde este paso? (1 exige moto, 2 cliente, 3 ambos). */
+/** ¿Puede el wizard avanzar desde este paso? (1 exige vehículo, 2 conductor, 3 ambos). */
 export function puedeAvanzarWizard(step: number, vehSel: string, cliSel: string): boolean {
   if (step === 1) return vehSel !== "";
   if (step === 2) return cliSel !== "";

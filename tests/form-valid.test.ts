@@ -2,22 +2,23 @@ import { describe, expect, it } from "vitest";
 import {
   ajustePayload,
   isValidCliente,
-  isValidMoto,
   isValidUsuario,
-  motosLibres,
+  isValidVehiculo,
   puedeAvanzarWizard,
+  vehiculosLibres,
 } from "@/lib/form-valid";
 
-describe("isValidMoto", () => {
-  it("placa ≥4 y cuota >0", () => {
-    expect(isValidMoto("PMO-1", "17000")).toBe(true);
-    expect(isValidMoto("  PMO-1  ", "17000")).toBe(true);
-    expect(isValidMoto("PM", "17000")).toBe(false);
-    expect(isValidMoto("", "17000")).toBe(false);
-    expect(isValidMoto("PMO-1", "0")).toBe(false);
-    expect(isValidMoto("PMO-1", "-5")).toBe(false);
-    expect(isValidMoto("PMO-1", "abc")).toBe(false);
-    expect(isValidMoto("PMO-1", "")).toBe(false);
+describe("isValidVehiculo", () => {
+  it("placa ≥4 y cuota entera >0", () => {
+    expect(isValidVehiculo("PMO-1", "17000")).toBe(true);
+    expect(isValidVehiculo("  PMO-1  ", "17000")).toBe(true);
+    expect(isValidVehiculo("PM", "17000")).toBe(false);
+    expect(isValidVehiculo("", "17000")).toBe(false);
+    expect(isValidVehiculo("PMO-1", "0")).toBe(false);
+    expect(isValidVehiculo("PMO-1", "-5")).toBe(false);
+    expect(isValidVehiculo("PMO-1", "17.5")).toBe(false);
+    expect(isValidVehiculo("PMO-1", "abc")).toBe(false);
+    expect(isValidVehiculo("PMO-1", "")).toBe(false);
   });
 });
 
@@ -32,28 +33,28 @@ describe("isValidCliente", () => {
 });
 
 describe("isValidUsuario", () => {
-  it("tel ≥5, pass ≥4 y link solo exigido a conductor", () => {
-    expect(isValidUsuario("30011", "1234", "cobrador", "")).toBe(true);
-    expect(isValidUsuario("30011", "1234", "conductor", "")).toBe(false);
-    expect(isValidUsuario("30011", "1234", "conductor", "ct1")).toBe(true);
-    expect(isValidUsuario("123", "1234", "cobrador", "")).toBe(false);
-    expect(isValidUsuario("30011", "123", "cobrador", "")).toBe(false);
+  it("tel ≥5, pass ≥8 y link solo exigido a conductor", () => {
+    expect(isValidUsuario("30011", "12345678", "cobrador", "")).toBe(true);
+    expect(isValidUsuario("30011", "12345678", "conductor", "")).toBe(false);
+    expect(isValidUsuario("30011", "12345678", "conductor", "ct1")).toBe(true);
+    expect(isValidUsuario("123", "12345678", "cobrador", "")).toBe(false);
+    expect(isValidUsuario("30011", "1234567", "cobrador", "")).toBe(false);
   });
 });
 
-describe("motosLibres", () => {
-  it("excluye motos con contrato activo (inactivo sí cuenta como libre)", () => {
-    const vehs = [{ id: "v1" }, { id: "v2" }, { id: "v3" }];
+describe("vehiculosLibres", () => {
+  it("excluye vehículos con contrato activo o inactivos (undefined cuenta como activo)", () => {
+    const vehs = [{ id: "v1" }, { id: "v2", activa: 1 }, { id: "v3" }, { id: "v4", activa: 0 }];
     const cts = [
       { vehicleId: "v1", activo: 1 },
       { vehicleId: "v2", activo: 0 },
     ];
-    expect(motosLibres(vehs, cts).map((v) => v.id)).toEqual(["v2", "v3"]);
+    expect(vehiculosLibres(vehs, cts).map((v) => v.id)).toEqual(["v2", "v3"]);
   });
 });
 
 describe("puedeAvanzarWizard", () => {
-  it("paso 1 exige moto, paso 2 cliente, paso 3 ambos", () => {
+  it("paso 1 exige vehículo, paso 2 conductor, paso 3 ambos", () => {
     expect(puedeAvanzarWizard(1, "", "")).toBe(false);
     expect(puedeAvanzarWizard(1, "v1", "")).toBe(true);
     expect(puedeAvanzarWizard(2, "v1", "")).toBe(false);

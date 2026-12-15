@@ -79,8 +79,8 @@ export function buildSnapshot(args: {
     0,
   );
   const ocupadasIds = new Set(contratosActivos.map((c) => c.vehicleId));
-  const motosOcupadas = vehs.filter((v) => ocupadasIds.has(v.id));
-  const motosLibres = vehs.filter((v) => !ocupadasIds.has(v.id));
+  const vehiculosOcupados = vehs.filter((v) => ocupadasIds.has(v.id));
+  const vehiculosLibres = vehs.filter((v) => (v.activa ?? 1) !== 0 && !ocupadasIds.has(v.id));
   const topDeudores = contratosActivos
     .map((c) => {
       const v = vehs.find((x) => x.id === c.vehicleId);
@@ -105,8 +105,8 @@ export function buildSnapshot(args: {
     deudaTotal,
     diasPendTotal,
     recaudoMesTotal,
-    motosLibres,
-    motosOcupadas,
+    vehiculosLibres,
+    vehiculosOcupados,
     contratosActivos,
     topDeudores,
     serieDeuda14d: serie,

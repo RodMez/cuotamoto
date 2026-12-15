@@ -126,11 +126,20 @@ describe("buildSnapshot", () => {
     // b sin health cae a su saldoInicial; off inactivo se ignora
     expect(snap.deudaTotal).toBe(34000 + 5000);
     expect(snap.diasPendTotal).toBe(2);
-    expect(snap.motosOcupadas.map((v) => v.id)).toEqual(["v1", "v2"]);
-    expect(snap.motosLibres.map((v) => v.id)).toEqual(["v3"]);
+    expect(snap.vehiculosOcupados.map((v) => v.id)).toEqual(["v1", "v2"]);
+    expect(snap.vehiculosLibres.map((v) => v.id)).toEqual(["v3"]);
     expect(snap.contratosActivos.map((c) => c.id)).toEqual(["a", "b"]);
     expect(snap.topDeudores.map((t) => t.contractId)).toEqual(["a", "b"]);
     expect(snap.topDeudores[1]).toMatchObject({ placa: "BBB", cliente: "Ana", deuda: 5000 });
+  });
+
+  it("excluye vehículos desactivados de vehiculosLibres", () => {
+    const vehs = [
+      { id: "v1", placa: "AAA", alias: null, cuotaBase: 17000, activa: 1 },
+      { id: "v2", placa: "BBB", alias: null, cuotaBase: 17000, activa: 0 },
+    ];
+    const snap = buildSnapshot({ vehs, clis: [], cts: [], healthByContract: {}, serie: [] });
+    expect(snap.vehiculosLibres.map((v) => v.id)).toEqual(["v1"]);
   });
 
   it("filtra al día y topa en 8", () => {

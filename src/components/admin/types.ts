@@ -51,8 +51,8 @@ export type AdminSnapshot = {
   deudaTotal: number;
   diasPendTotal: number;
   recaudoMesTotal: number;
-  motosLibres: Veh[];
-  motosOcupadas: Veh[];
+  vehiculosLibres: Veh[];
+  vehiculosOcupados: Veh[];
   contratosActivos: Ct[];
   topDeudores: { contractId: string; placa: string; cliente: string; deuda: number; diasPend: number }[];
   serieDeuda14d: { fecha: string; deuda: number; recaudo: number }[];
