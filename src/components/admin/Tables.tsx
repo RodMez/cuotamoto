@@ -39,21 +39,38 @@ export function FleetTable({
   health,
   loading,
   query,
+  onEditar,
+  onActivar,
+  onBorrar,
 }: {
   vehs: Veh[];
   cts: Ct[];
   health: Record<string, ContractHealth>;
   loading: boolean;
   query: string;
+  onEditar?: (v: Veh, ocupado: boolean) => void;
+  onActivar?: (v: Veh) => void;
+  onBorrar?: (v: Veh) => void;
 }) {
   const { key, dir, toggle } = useSort();
+  const conAcciones = Boolean(onEditar || onActivar || onBorrar);
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const activeByVeh = new Map(cts.filter((c) => c.activo === 1).map((c) => [c.vehicleId, c]));
+    const countByVeh = new Map<string, number>();
+    for (const c of cts) countByVeh.set(c.vehicleId, (countByVeh.get(c.vehicleId) ?? 0) + 1);
     let list = vehs.map((v) => {
       const ct = activeByVeh.get(v.id);
       const h = ct ? health[ct.id] : undefined;
-      return { v, ct, deuda: h?.deuda ?? ct?.saldoInicial ?? 0, diasPend: h?.diasPend ?? 0, libre: !ct };
+      return {
+        v,
+        ct,
+        deuda: h?.deuda ?? ct?.saldoInicial ?? 0,
+        diasPend: h?.diasPend ?? 0,
+        libre: !ct,
+        activa: (v.activa ?? 1) !== 0,
+        borrable: (countByVeh.get(v.id) ?? 0) === 0,
+      };
     });
     if (q) list = list.filter((r) => `${r.v.placa} ${r.v.alias ?? ""}`.toLowerCase().includes(q));
     if (key === "placa") list = [...list].sort((a, b) => dir * a.v.placa.localeCompare(b.v.placa));
@@ -64,8 +81,8 @@ export function FleetTable({
   }, [vehs, cts, health, query, key, dir]);
 
   if (loading) return <SkeletonRows n={5} />;
-  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin motos"
-    hint={query.trim() ? "Prueba con otra placa o alias." : "Crea la primera moto con placa y cuota base."} /></div>;
+  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin vehículos"
+    hint={query.trim() ? "Prueba con otra placa o alias." : "Crea el primer vehículo con placa y cuota base."} /></div>;
 
   return (
     <div>
@@ -77,6 +94,7 @@ export function FleetTable({
             <th>Estado</th>
             <Th label="Deuda" onClick={() => toggle("deuda")} active={key === "deuda"} dir={dir} />
             <Th label="Días pendientes" onClick={() => toggle("dias")} active={key === "dias"} dir={dir} />
+            {conAcciones && <th><span className="sr-only">Acciones</span></th>}
           </tr>
         </thead>
         <tbody>
@@ -88,14 +106,42 @@ export function FleetTable({
               </td>
               <td className="font-mono-num" data-label="Cuota base">{fmtCOP(r.v.cuotaBase)}</td>
               <td data-label="Estado">
-                {r.libre ? (
+                {!r.activa ? (
+                  <span className="badge">Inactivo</span>
+                ) : r.libre ? (
                   <span className="badge badge-ok">Libre</span>
                 ) : (
-                  <span className="badge badge-pend">Ocupada</span>
+                  <span className="badge badge-pend">Ocupado</span>
                 )}
               </td>
               <td className="font-mono-num font-bold" data-label="Deuda">{fmtCOP(r.deuda)}</td>
               <td className="font-mono-num" data-label="Días pendientes">{r.diasPend}</td>
+              {conAcciones && (
+                <td>
+                  <div className="flex flex-wrap gap-1.5">
+                    {onEditar && (
+                      <button className="btn btn-ghost" onClick={() => onEditar(r.v, !r.libre)}>
+                        Editar
+                      </button>
+                    )}
+                    {onActivar && (
+                      <button
+                        className="btn btn-ghost"
+                        disabled={r.activa && !r.libre}
+                        title={r.activa && !r.libre ? "Cierra el contrato activo primero" : undefined}
+                        onClick={() => onActivar(r.v)}
+                      >
+                        {r.activa ? "Desactivar" : "Reactivar"}
+                      </button>
+                    )}
+                    {onBorrar && r.borrable && (
+                      <button className="btn btn-danger" title="Solo sin contratos" onClick={() => onBorrar(r.v)}>
+                        Borrar
+                      </button>
+                    )}
+                  </div>
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
@@ -104,43 +150,225 @@ export function FleetTable({
   );
 }
 
-export function ClientsTable({ clis, cts, loading, query }: { clis: Cli[]; cts: Ct[]; loading: boolean; query: string }) {
+export type PersonaFiltro = "todos" | "conductores" | "con_acceso" | "sin_acceso" | "equipo";
+
+const ROL_BADGE: Record<string, string> = {
+  admin: "badge-ok",
+  viewer: "badge-pend",
+};
+const ROLES: Record<string, string> = {
+  admin: "Administrador",
+  cobrador: "Cobrador",
+  conductor: "Conductor",
+  viewer: "Consulta",
+};
+
+export function PeopleTable({
+  clis,
+  users,
+  cts,
+  loading,
+  query,
+  filter = "todos",
+  onEditarConductor,
+  onDarAcceso,
+  onBorrarConductor,
+  onEditarUsuario,
+  onActivarUsuario,
+  onBorrarUsuario,
+}: {
+  clis: Cli[];
+  users: Usuario[];
+  cts: Ct[];
+  loading: boolean;
+  query: string;
+  filter?: PersonaFiltro;
+  onEditarConductor: (cli: Cli, user: Usuario | null, contratos: number) => void;
+  onDarAcceso: (cli: Cli) => void;
+  onBorrarConductor: (cli: Cli) => void;
+  onEditarUsuario: (u: Usuario) => void;
+  onActivarUsuario: (u: Usuario) => void;
+  onBorrarUsuario: (u: Usuario) => void;
+}) {
   const [page, setPage] = useState(0);
   const per = 10;
+
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const countByClient = new Map<string, number>();
     for (const c of cts) countByClient.set(c.clientId, (countByClient.get(c.clientId) ?? 0) + 1);
-    let list = clis.map((c) => ({ c, n: countByClient.get(c.id) ?? 0 }));
-    if (q) list = list.filter((r) => `${r.c.nombre} ${r.c.telefono}`.toLowerCase().includes(q));
-    return list.sort((a, b) => a.c.nombre.localeCompare(b.c.nombre));
-  }, [clis, cts, query]);
+
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const matchedUserIds = new Set<string>();
+
+    type Row = {
+      key: string;
+      nombre: string;
+      telefono: string;
+      sub: string | null;
+      cli: Cli | null;
+      user: Usuario | null;
+      contratos: number;
+    };
+
+    const list: Row[] = [];
+    for (const cli of clis) {
+      const user = cli.userId ? (userById.get(cli.userId) ?? null) : null;
+      if (user) matchedUserIds.add(user.id);
+      const subParts = [cli.documento ? `Doc: ${cli.documento}` : null, user?.email ?? null].filter(Boolean);
+      list.push({
+        key: `cli-${cli.id}`,
+        nombre: cli.nombre,
+        telefono: cli.telefono,
+        sub: subParts.length ? subParts.join(" · ") : null,
+        cli,
+        user,
+        contratos: countByClient.get(cli.id) ?? 0,
+      });
+    }
+
+    for (const u of users) {
+      if (matchedUserIds.has(u.id)) continue;
+      list.push({
+        key: `usr-${u.id}`,
+        nombre: u.name ?? u.telefono ?? u.email ?? "—",
+        telefono: u.telefono ?? "—",
+        sub: u.email ?? null,
+        cli: null,
+        user: u,
+        contratos: 0,
+      });
+    }
+
+    let filtered = list;
+    if (filter === "conductores") filtered = filtered.filter((r) => Boolean(r.cli) || r.user?.rol === "conductor");
+    if (filter === "con_acceso") filtered = filtered.filter((r) => Boolean(r.cli && r.user));
+    if (filter === "sin_acceso") filtered = filtered.filter((r) => Boolean(r.cli && !r.user));
+    if (filter === "equipo") filtered = filtered.filter((r) => Boolean(r.user && !r.cli && r.user.rol !== "conductor"));
+
+    if (q) {
+      filtered = filtered.filter((r) => {
+        const rolLabel = r.user ? `${r.user.rol} ${ROLES[r.user.rol] ?? ""}` : "conductor";
+        return `${r.nombre} ${r.telefono} ${r.cli?.documento ?? ""} ${r.user?.email ?? ""} ${rolLabel}`
+          .toLowerCase()
+          .includes(q);
+      });
+    }
+
+    return filtered.sort((a, b) => a.nombre.localeCompare(b.nombre));
+  }, [clis, users, cts, query, filter]);
+
   const pages = Math.max(1, Math.ceil(rows.length / per));
   const pagina = Math.min(page, pages - 1);
   const view = rows.slice(pagina * per, (pagina + 1) * per);
 
   if (loading) return <SkeletonRows n={5} />;
-  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin conductores"
-    hint={query.trim() ? "Prueba con otro nombre o teléfono." : "Registra un conductor con nombre y teléfono."} /></div>;
+  if (rows.length === 0) {
+    return (
+      <div className="px-4 pb-4">
+        <Empty
+          title="Sin registros"
+          hint={query.trim() || filter !== "todos" ? "Prueba con otros filtros o búsqueda." : "Registra un conductor o usuario."}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-2">
       <div>
         <table className="dense stack-table" role="table">
           <thead>
             <tr>
-              <th>Nombre</th>
+              <th>Persona</th>
               <th>Teléfono</th>
-              <th>Contratos</th>
+              <th>Rol / Contratos</th>
               <th>Acceso app</th>
+              <th><span className="sr-only">Acciones</span></th>
             </tr>
           </thead>
           <tbody>
             {view.map((r) => (
-              <tr key={r.c.id}>
-                <td className="font-semibold">{r.c.nombre}</td>
-                <td className="font-mono-num" data-label="Teléfono">{r.c.telefono}</td>
-                <td className="font-mono-num" data-label="Contratos">{r.n}</td>
-                <td data-label="Acceso a Rodavía">{r.c.userId ? <span className="badge badge-ok">Vinculado</span> : <span className="badge badge-pend">Sin usuario</span>}</td>
+              <tr key={r.key}>
+                <td>
+                  <p className="font-semibold">{r.nombre}</p>
+                  {r.sub && <p className="text-sm text-muted">{r.sub}</p>}
+                </td>
+                <td className="font-mono-num" data-label="Teléfono">{r.telefono}</td>
+                <td data-label="Rol / Contratos">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {r.cli ? (
+                      <>
+                        <span className="badge">Conductor</span>
+                        <span className="text-sm text-muted">
+                          {r.contratos} {r.contratos === 1 ? "contrato" : "contratos"}
+                        </span>
+                      </>
+                    ) : r.user ? (
+                      <span className={`badge ${ROL_BADGE[r.user.rol] ?? ""}`}>
+                        {ROLES[r.user.rol] ?? r.user.rol}
+                      </span>
+                    ) : null}
+                  </div>
+                </td>
+                <td data-label="Acceso app">
+                  {!r.user ? (
+                    <span className="badge badge-pend">Sin acceso</span>
+                  ) : r.user.activo === 1 ? (
+                    <span className="badge badge-ok">Activo</span>
+                  ) : (
+                    <span className="badge badge-pend">Inactivo</span>
+                  )}
+                </td>
+                <td>
+                  <div className="flex flex-wrap gap-1.5">
+                    {r.cli ? (
+                      <>
+                        <button className="btn btn-ghost" onClick={() => onEditarConductor(r.cli!, r.user, r.contratos)}>
+                          Editar
+                        </button>
+                        {!r.user ? (
+                          <>
+                            <button className="btn btn-ghost" onClick={() => onDarAcceso(r.cli!)}>
+                              Dar acceso
+                            </button>
+                            {r.contratos === 0 && (
+                              <button className="btn btn-danger" title="Solo sin contratos" onClick={() => onBorrarConductor(r.cli!)}>
+                                Borrar
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          <button
+                            className="btn btn-ghost"
+                            title={r.user.activo === 1 ? "Bloquea el acceso al instante" : "Reactiva el acceso"}
+                            onClick={() => onActivarUsuario(r.user!)}
+                          >
+                            {r.user.activo === 1 ? "Desactivar" : "Reactivar"}
+                          </button>
+                        )}
+                      </>
+                    ) : r.user ? (
+                      <>
+                        <button className="btn btn-ghost" onClick={() => onEditarUsuario(r.user!)}>
+                          Editar
+                        </button>
+                        <button
+                          className="btn btn-ghost"
+                          title={r.user.activo === 1 ? "Bloquea el acceso al instante" : "Reactiva el acceso"}
+                          onClick={() => onActivarUsuario(r.user!)}
+                        >
+                          {r.user.activo === 1 ? "Desactivar" : "Reactivar"}
+                        </button>
+                        {r.user.borrable && (
+                          <button className="btn btn-danger" title="Solo sin historial" onClick={() => onBorrarUsuario(r.user!)}>
+                            Borrar
+                          </button>
+                        )}
+                      </>
+                    ) : null}
+                  </div>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -148,9 +376,9 @@ export function ClientsTable({ clis, cts, loading, query }: { clis: Cli[]; cts: 
       </div>
       {pages > 1 && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-sm">
-            <span className="text-muted">
-              {pagina + 1}/{pages} · {rows.length} conductores
-            </span>
+          <span className="text-muted">
+            {pagina + 1}/{pages} · {rows.length} registros
+          </span>
           <div className="flex gap-2">
             <button className="btn btn-ghost" disabled={pagina === 0} onClick={() => setPage(pagina - 1)}>
               Anterior
@@ -200,13 +428,13 @@ export function ContractsTable({
 
   if (loading) return <SkeletonRows n={5} />;
   if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin contratos"
-    hint={query.trim() || filter !== "todos" ? "Prueba con otros filtros." : "Para crear un contrato necesitas una moto libre y un conductor."} /></div>;
+    hint={query.trim() || filter !== "todos" ? "Prueba con otros filtros." : "Para crear un contrato necesitas un vehículo libre y un conductor."} /></div>;
   return (
     <div>
       <table className="dense stack-table" role="table">
         <thead>
           <tr>
-            <th>Moto / Conductor</th>
+            <th>Vehículo / Conductor</th>
             <th>Inicio</th>
             <th>Saldo inicial</th>
             <th>Domingos</th>
@@ -236,100 +464,6 @@ export function ContractsTable({
                 <button className="btn btn-ghost" onClick={() => onAjustar(r.c.id)}>
                   Ajustar
                 </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-const ROL_BADGE: Record<string, string> = {
-  admin: "badge-ok",
-  viewer: "badge-pend",
-};
-const ROLES: Record<string, string> = { admin: "Administrador", cobrador: "Cobrador", conductor: "Conductor", viewer: "Consulta" };
-
-export function UsersTable({
-  users,
-  loading,
-  query,
-  onEditar,
-  onActivar,
-  onBorrar,
-}: {
-  users: Usuario[];
-  loading: boolean;
-  query: string;
-  onEditar: (u: Usuario) => void;
-  onActivar: (u: Usuario) => void;
-  onBorrar: (u: Usuario) => void;
-}) {
-  const rows = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    let list = [...users];
-    if (q)
-      list = list.filter((u) =>
-        `${u.name ?? ""} ${u.email ?? ""} ${u.telefono ?? ""} ${u.rol} ${ROLES[u.rol] ?? ""}`.toLowerCase().includes(q),
-      );
-    return list.sort((a, b) => (a.telefono ?? a.email ?? "").localeCompare(b.telefono ?? b.email ?? ""));
-  }, [users, query]);
-
-  if (loading) return <SkeletonRows n={4} />;
-  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin usuarios"
-    hint={query.trim() ? "Prueba con otra búsqueda." : "Crea un usuario con teléfono y rol."} /></div>;
-  return (
-    <div>
-      <table className="dense stack-table" role="table">
-        <thead>
-          <tr>
-            <th>Usuario</th>
-            <th>Teléfono</th>
-            <th>Rol</th>
-            <th>Estado</th>
-            <th>Vinculado a</th>
-            <th><span className="sr-only">Acciones</span></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((u) => (
-            <tr key={u.id}>
-              <td className="font-semibold">{u.name ?? u.telefono ?? u.email ?? "—"}</td>
-              <td className="font-mono-num" data-label="Teléfono">{u.telefono ?? "—"}</td>
-              <td data-label="Rol">
-                <span className={`badge ${ROL_BADGE[u.rol] ?? ""}`}>{ROLES[u.rol] ?? u.rol}</span>
-              </td>
-              <td data-label="Estado">
-                {u.activo === 1 ? (
-                  <span className="badge badge-ok">Activo</span>
-                ) : (
-                  <span className="badge badge-pend">Inactivo</span>
-                )}
-              </td>
-              <td className="text-sm text-muted" data-label="Vinculado a">{u.cliente?.nombre ?? "—"}</td>
-              <td>
-                <div className="flex flex-wrap gap-1.5">
-                  <button className="btn btn-ghost" onClick={() => onEditar(u)}>
-                    Editar
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    title={u.activo === 1 ? "Bloquea el acceso al instante" : "Reactiva el acceso"}
-                    onClick={() => onActivar(u)}
-                  >
-                    {u.activo === 1 ? "Desactivar" : "Reactivar"}
-                  </button>
-                  {u.borrable && (
-                    <button
-                      className="btn btn-danger"
-                      title="Solo sin historial"
-                      onClick={() => onBorrar(u)}
-                    >
-                      Borrar
-                    </button>
-                  )}
-                </div>
               </td>
             </tr>
           ))}

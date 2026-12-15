@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { fmtCOP, fmtFecha, hoyBogota, hrefContrato } from "@/lib/utils";
-import { ajustePayload, isValidCliente, isValidMoto, isValidUsuario, motosLibres, puedeAvanzarWizard } from "@/lib/form-valid";
+import { ajustePayload, isValidCliente, isValidUsuario, isValidVehiculo, puedeAvanzarWizard, vehiculosLibres } from "@/lib/form-valid";
 import { EstadoOperacion, useOperacion } from "@/components/operacion";
 import { useDatos } from "@/components/use-datos";
 import type { Cli, Ct, Omi, Usuario, Veh } from "./types";
@@ -32,34 +32,83 @@ export function nombreUsuario(u: { name?: string | null; telefono?: string | nul
   return u.name ?? u.telefono ?? u.email ?? "usuario";
 }
 
-export function MotoForm({ onClose, onDone }: AltaProps) {
+export function VehiculoForm({
+  vehicle,
+  ocupado = false,
+  onClose,
+  onDone,
+}: AltaProps & { vehicle?: Veh; ocupado?: boolean }) {
   const { push } = useToast();
   const op = useOperacion();
-  const [placa, setPlaca] = useState("");
-  const [alias, setAlias] = useState("");
-  const [cuota, setCuota] = useState("17000");
-  const valid = isValidMoto(placa, cuota);
+  const esEdicion = Boolean(vehicle);
+  const [placa, setPlaca] = useState(vehicle?.placa ?? "");
+  const [alias, setAlias] = useState(vehicle?.alias ?? "");
+  const [cuota, setCuota] = useState(String(vehicle?.cuotaBase ?? 17000));
+  const [activa, setActiva] = useState((vehicle?.activa ?? 1) !== 0);
+  const valid = isValidVehiculo(placa, cuota);
+  const cambioCuotaOcupado = esEdicion && ocupado && Number(cuota) !== vehicle?.cuotaBase;
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!valid) return;
+    if (!vehicle) {
+      if (await op.guardar("/api/vehicles", "POST", { placa, cuotaBase: Number(cuota), alias })) {
+        push("ok", `Vehículo ${placa.trim().toUpperCase()} registrado.`);
+        onDone();
+      }
+      return;
+    }
+    const placaNorm = placa.trim().toUpperCase();
+    const aliasNorm = alias.trim();
+    const body: Record<string, unknown> = { vehicleId: vehicle.id };
+    if (placaNorm !== vehicle.placa) body.placa = placaNorm;
+    if (aliasNorm !== (vehicle.alias ?? "")) body.alias = aliasNorm || null;
+    if (Number(cuota) !== vehicle.cuotaBase) body.cuotaBase = Number(cuota);
+    if ((activa ? 1 : 0) !== (vehicle.activa ?? 1)) body.activa = activa ? 1 : 0;
+
+    if (Object.keys(body).length === 1) {
+      onClose();
+      return;
+    }
+    if (await op.guardar("/api/vehicles", "PATCH", body)) {
+      push("ok", `Vehículo ${placaNorm} actualizado.`);
+      onDone();
+      onClose();
+    }
+  }
 
   return (
-    <Modal title="Nueva moto" onClose={() => { if (!op.guardando) onClose(); }}>
-      <form className="grid gap-3" onSubmit={async (e) => {
-        e.preventDefault();
-        if (valid && await op.guardar("/api/vehicles", "POST", { placa, cuotaBase: Number(cuota), alias })) {
-          push("ok", `Moto ${placa.trim().toUpperCase()} registrada.`);
-          onDone();
-        }
-      }}>
+    <Modal title={esEdicion ? "Editar vehículo" : "Nuevo vehículo"} onClose={() => { if (!op.guardando) onClose(); }}>
+      <form className="grid gap-3" onSubmit={submit}>
         <Field label="Placa">
           <input className="input uppercase" placeholder="PMO-002" value={placa} onChange={(e) => setPlaca(e.target.value)} required />
         </Field>
         <Field label="Alias (opcional)">
           <input className="input" value={alias} onChange={(e) => setAlias(e.target.value)} />
         </Field>
-        <Field label="Cuota base en COP">
+        <Field
+          label="Cuota base en COP"
+          hint={cambioCuotaOcupado ? "Actualiza la cuota base del vehículo; no modifica días ya generados del contrato activo." : undefined}
+        >
           <input className="input font-mono-num" type="number" min="1" step="1" inputMode="numeric"
             value={cuota} onChange={(e) => setCuota(e.target.value)} required />
         </Field>
-        <EstadoOperacion {...op} texto="Crear moto" disabled={!valid} />
+        {esEdicion && (
+          <label className="flex min-h-11 items-center gap-3 rounded-lg border border-line px-3 py-2">
+            <input
+              type="checkbox"
+              checked={activa}
+              disabled={ocupado && activa}
+              onChange={(e) => setActiva(e.target.checked)}
+              className="size-4 accent-primary"
+            />
+            <span>
+              Vehículo activo
+              {ocupado && activa && <span className="block text-sm text-muted">Cierra el contrato activo para desactivarlo.</span>}
+            </span>
+          </label>
+        )}
+        <EstadoOperacion {...op} texto={esEdicion ? "Guardar vehículo" : "Crear vehículo"} disabled={!valid} />
       </form>
     </Modal>
   );
@@ -67,31 +116,223 @@ export function MotoForm({ onClose, onDone }: AltaProps) {
 
 export function ClienteForm({ onClose, onDone }: AltaProps) {
   const { push } = useToast();
-  const op = useOperacion();
   const [nombre, setNombre] = useState("");
   const [tel, setTel] = useState("");
   const [doc, setDoc] = useState("");
-  const valid = isValidCliente(nombre, tel);
+  const [darAcceso, setDarAcceso] = useState(false);
+  const [email, setEmail] = useState("");
+  const [pass, setPass] = useState("");
+  const [createdClientId, setCreatedClientId] = useState<string | null>(null);
+  const [guardando, setGuardando] = useState(false);
+  const [error, setError] = useState("");
+
+  const accesoValido = !darAcceso || pass.length >= 8;
+  const valid = isValidCliente(nombre, tel) && accesoValido;
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!valid || guardando) return;
+    setGuardando(true);
+    setError("");
+    try {
+      let clientId = createdClientId;
+      if (!clientId) {
+        const res = await enviar("/api/clients", "POST", {
+          nombre,
+          telefono: tel,
+          documento: doc || undefined,
+        });
+        clientId = res?.client?.id ?? null;
+        if (clientId) setCreatedClientId(clientId);
+      }
+      if (darAcceso && clientId) {
+        await enviar("/api/admin/users", "POST", {
+          nombre: nombre.trim(),
+          telefono: tel.trim(),
+          email: email.trim() || null,
+          password: pass,
+          rol: "conductor",
+          clientId,
+        });
+      }
+      push("ok", darAcceso ? `Conductor ${nombre} y su acceso creados.` : `Conductor ${nombre} registrado.`);
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo guardar el cambio.");
+    } finally {
+      setGuardando(false);
+    }
+  }
 
   return (
-    <Modal title="Nuevo conductor" onClose={() => { if (!op.guardando) onClose(); }}>
-      <form className="grid gap-3" onSubmit={async (e) => {
-        e.preventDefault();
-        if (valid && await op.guardar("/api/clients", "POST", { nombre, telefono: tel, documento: doc || undefined })) {
-          push("ok", `Conductor ${nombre} registrado.`);
-          onDone();
-        }
-      }}>
+    <Modal title="Nuevo conductor" onClose={() => { if (!guardando) onClose(); }}>
+      <form className="grid gap-3" onSubmit={submit}>
+        <Field label="Nombre completo">
+          <input className="input" value={nombre} onChange={(e) => setNombre(e.target.value)} disabled={Boolean(createdClientId)} required />
+        </Field>
+        <Field label="Teléfono" hint="De 7 a 15 caracteres. Se permiten espacios y el signo +.">
+          <input className="input" type="tel" value={tel} onChange={(e) => setTel(e.target.value)} disabled={Boolean(createdClientId)} required />
+        </Field>
+        <Field label="Documento (opcional)">
+          <input className="input" value={doc} onChange={(e) => setDoc(e.target.value)} disabled={Boolean(createdClientId)} />
+        </Field>
+        <label className="flex min-h-11 items-center gap-3 rounded-lg border border-line px-3 py-2">
+          <input
+            type="checkbox"
+            checked={darAcceso}
+            onChange={(e) => setDarAcceso(e.target.checked)}
+            className="size-4 accent-primary"
+          />
+          <span>Dar acceso a la app <span className="text-sm text-muted">· usuario conductor</span></span>
+        </label>
+        {darAcceso && (
+          <div className="grid gap-3 rounded-lg border border-line bg-canvas p-3">
+            <Field label="Correo (opcional)">
+              <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            <Field label="Contraseña de acceso" hint="Mínimo 8 caracteres.">
+              <input className="input" type="password" autoComplete="new-password" minLength={8}
+                value={pass} onChange={(e) => setPass(e.target.value)} required />
+            </Field>
+          </div>
+        )}
+        {error && <p role="alert" className="notice notice-error">{error}</p>}
+        <button className="btn btn-primary w-full" type="submit" disabled={guardando || !valid}>
+          {guardando ? "Guardando…" : darAcceso ? "Crear conductor y acceso" : "Crear conductor"}
+        </button>
+      </form>
+    </Modal>
+  );
+}
+
+export function ConductorEditModal({
+  cli,
+  user,
+  onClose,
+  onDone,
+}: AltaProps & { cli: Cli; user: Usuario | null }) {
+  const { push } = useToast();
+  const op = useOperacion();
+  const [nombre, setNombre] = useState(cli.nombre);
+  const [tel, setTel] = useState(cli.telefono);
+  const [doc, setDoc] = useState(cli.documento ?? "");
+  const [darAcceso, setDarAcceso] = useState(false);
+  const [email, setEmail] = useState(user?.email ?? "");
+  const [pass, setPass] = useState("");
+  const [rol, setRol] = useState(user?.rol ?? "conductor");
+
+  const validCliente = isValidCliente(nombre, tel);
+  const validAcceso = user ? (!pass || pass.length >= 8) : (!darAcceso || pass.length >= 8);
+  const valid = validCliente && validAcceso;
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!valid) return;
+
+    const nombreTrim = nombre.trim();
+    const telTrim = tel.trim();
+    const docTrim = doc.trim();
+    const clientBody: Record<string, unknown> = { clientId: cli.id };
+    if (nombreTrim !== cli.nombre) clientBody.nombre = nombreTrim;
+    if (telTrim !== cli.telefono) clientBody.telefono = telTrim;
+    if (docTrim !== (cli.documento ?? "")) clientBody.documento = docTrim || null;
+
+    if (Object.keys(clientBody).length > 1) {
+      if (!(await op.guardar("/api/clients", "PATCH", clientBody))) return;
+    }
+
+    if (user) {
+      const emailTrim = email.trim();
+      const userBody: Record<string, unknown> = { userId: user.id };
+      if (emailTrim === "" && user.email) userBody.email = null;
+      else if (emailTrim !== "" && emailTrim !== (user.email ?? "")) userBody.email = emailTrim;
+      if (pass) userBody.newPassword = pass;
+      if (rol !== user.rol) userBody.rol = rol;
+
+      if (Object.keys(userBody).length > 1) {
+        if (!(await op.guardar("/api/admin/users", "PATCH", userBody))) return;
+      }
+    } else if (darAcceso) {
+      if (!(await op.guardar("/api/admin/users", "POST", {
+        nombre: nombreTrim,
+        telefono: telTrim,
+        email: email.trim() || null,
+        password: pass,
+        rol: "conductor",
+        clientId: cli.id,
+      }))) return;
+    }
+
+    push("ok", `Conductor ${nombreTrim} actualizado.`);
+    onDone();
+    onClose();
+  }
+
+  async function desvincular() {
+    if (!user) return;
+    if (await op.guardar("/api/admin/users", "PATCH", { userId: user.id, clientId: null })) {
+      push("ok", "Usuario desvinculado del conductor.");
+      onDone();
+      onClose();
+    }
+  }
+
+  return (
+    <Modal title="Editar conductor" onClose={() => { if (!op.guardando) onClose(); }}>
+      <form className="grid gap-3" onSubmit={submit}>
         <Field label="Nombre completo">
           <input className="input" value={nombre} onChange={(e) => setNombre(e.target.value)} required />
         </Field>
-        <Field label="Teléfono" hint="De 7 a 15 caracteres. Se permiten espacios y el signo +.">
+        <Field label="Teléfono" hint="De 7 a 15 caracteres. Si tiene usuario vinculado, también actualiza su acceso.">
           <input className="input" type="tel" value={tel} onChange={(e) => setTel(e.target.value)} required />
         </Field>
         <Field label="Documento (opcional)">
           <input className="input" value={doc} onChange={(e) => setDoc(e.target.value)} />
         </Field>
-        <EstadoOperacion {...op} texto="Crear conductor" disabled={!valid} />
+
+        {user ? (
+          <div className="grid gap-3 rounded-lg border border-line bg-canvas p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm font-semibold">Acceso a Rodavía</p>
+              <button type="button" className="btn btn-ghost text-sm" disabled={op.guardando} onClick={() => void desvincular()}>
+                Desvincular acceso
+              </button>
+            </div>
+            <Field label="Correo (opcional)">
+              <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            <Field label="Nueva contraseña (opcional)" hint="Mínimo 8 caracteres. El cambio cierra las sesiones abiertas.">
+              <input className="input" type="password" autoComplete="new-password" minLength={8}
+                value={pass} onChange={(e) => setPass(e.target.value)} />
+            </Field>
+            <SeleccionRol value={rol} onChange={setRol} />
+          </div>
+        ) : (
+          <>
+            <label className="flex min-h-11 items-center gap-3 rounded-lg border border-line px-3 py-2">
+              <input
+                type="checkbox"
+                checked={darAcceso}
+                onChange={(e) => setDarAcceso(e.target.checked)}
+                className="size-4 accent-primary"
+              />
+              <span>Dar acceso a la app <span className="text-sm text-muted">· crear usuario</span></span>
+            </label>
+            {darAcceso && (
+              <div className="grid gap-3 rounded-lg border border-line bg-canvas p-3">
+                <Field label="Correo (opcional)">
+                  <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                </Field>
+                <Field label="Contraseña de acceso" hint="Mínimo 8 caracteres.">
+                  <input className="input" type="password" autoComplete="new-password" minLength={8}
+                    value={pass} onChange={(e) => setPass(e.target.value)} required />
+                </Field>
+              </div>
+            )}
+          </>
+        )}
+
+        <EstadoOperacion {...op} texto="Guardar cambios" disabled={!valid} />
       </form>
     </Modal>
   );
@@ -100,14 +341,14 @@ export function ClienteForm({ onClose, onDone }: AltaProps) {
 export function ContratoWizard({ vehs, clis, cts, onClose, onDone }: AltaProps & { vehs: Veh[]; clis: Cli[]; cts: Ct[] }) {
   const { push } = useToast();
   const op = useOperacion();
-  const libres = motosLibres(vehs, cts);
+  const libres = vehiculosLibres(vehs, cts);
   const [step, setStep] = useState(1);
   const [vehSel, setVehSel] = useState("");
   const [cliSel, setCliSel] = useState("");
   const [inicio, setInicio] = useState(hoyBogota());
   const [saldo, setSaldo] = useState("0");
   const [omitDom, setOmitDom] = useState(false);
-  const pasos = ["Moto", "Conductor", "Condiciones"];
+  const pasos = ["Vehículo", "Conductor", "Condiciones"];
   const valido = puedeAvanzarWizard(step, vehSel, cliSel);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -141,9 +382,9 @@ export function ContratoWizard({ vehs, clis, cts, onClose, onDone }: AltaProps &
       </ol>
       <form className="grid gap-3" onSubmit={submit}>
         {step === 1 && (
-          <Field label="Moto libre">
+          <Field label="Vehículo libre">
             <select className="input" value={vehSel} onChange={(e) => setVehSel(e.target.value)} required>
-              <option value="">Selecciona una moto</option>
+              <option value="">Selecciona un vehículo</option>
               {libres.map((v) => <option key={v.id} value={v.id}>{v.placa} · {fmtCOP(v.cuotaBase)}</option>)}
             </select>
           </Field>
@@ -208,7 +449,7 @@ export function AjusteModal({ cts, vehs, initialId, onClose, onDone }: AltaProps
           <select className="input" value={id} onChange={(e) => { setId(e.target.value); setOmitir(null); setSaldo(""); }}>
             {cts.map((c) => (
               <option key={c.id} value={c.id}>
-                {vehs.find((v) => v.id === c.vehicleId)?.placa ?? "Moto"} · {fmtFecha(c.fechaInicio)}
+                {vehs.find((v) => v.id === c.vehicleId)?.placa ?? "Vehículo"} · {fmtFecha(c.fechaInicio)}
               </option>
             ))}
           </select>
@@ -276,7 +517,7 @@ export function OmisionesPanel({ cts, vehs, onChanged }: { cts: Ct[]; vehs: Veh[
           <select className="input" value={ctId} onChange={(e) => { setCtId(e.target.value); setAviso(false); }}>
             <option value="">Selecciona un contrato</option>
             {cts.map((c) => (
-              <option key={c.id} value={c.id}>{vehs.find((v) => v.id === c.vehicleId)?.placa ?? "Moto"} · {fmtFecha(c.fechaInicio)}</option>
+              <option key={c.id} value={c.id}>{vehs.find((v) => v.id === c.vehicleId)?.placa ?? "Vehículo"} · {fmtFecha(c.fechaInicio)}</option>
             ))}
           </select>
         </Field>
@@ -343,34 +584,62 @@ function SeleccionConductor({ clis, value, onChange }: { clis: Cli[]; value: str
   );
 }
 
-export function UsuarioForm({ clis, onClose, onDone }: AltaProps & { clis: Cli[] }) {
+export function UsuarioForm({
+  clis,
+  initialCli,
+  onClose,
+  onDone,
+}: AltaProps & { clis: Cli[]; initialCli?: Cli }) {
   const { push } = useToast();
   const op = useOperacion();
-  const [tel, setTel] = useState("");
+  const [nombre, setNombre] = useState(initialCli?.nombre ?? "");
+  const [tel, setTel] = useState(initialCli?.telefono ?? "");
+  const [email, setEmail] = useState("");
   const [pass, setPass] = useState("");
-  const [rol, setRol] = useState("conductor");
-  const [link, setLink] = useState("");
+  const [rol, setRol] = useState(initialCli ? "conductor" : "cobrador");
+  const [link, setLink] = useState(initialCli?.id ?? "");
   const valid = isValidUsuario(tel, pass, rol, link);
+  const sinVincular = clis.filter((c) => !c.userId || c.id === initialCli?.id);
+
   return (
-    <Modal title="Nuevo usuario" onClose={() => { if (!op.guardando) onClose(); }}>
+    <Modal title={initialCli ? "Dar acceso al conductor" : "Nuevo usuario"} onClose={() => { if (!op.guardando) onClose(); }}>
       <form className="grid gap-3" onSubmit={async (e) => {
         e.preventDefault();
+        const selectedCli = clis.find((c) => c.id === link);
         if (valid && await op.guardar("/api/admin/users", "POST", {
-          telefono: tel, password: pass, rol, nombre: tel, clientId: rol === "conductor" ? link : undefined,
+          nombre: nombre.trim() || selectedCli?.nombre || tel.trim(),
+          telefono: tel.trim(),
+          email: email.trim() || null,
+          password: pass,
+          rol,
+          clientId: rol === "conductor" ? link : undefined,
         })) {
           push("ok", "Usuario creado.");
           onDone();
         }
       }}>
+        <Field label="Nombre (opcional)">
+          <input className="input" value={nombre} onChange={(e) => setNombre(e.target.value)} />
+        </Field>
         <Field label="Teléfono de acceso">
           <input className="input" type="tel" value={tel} onChange={(e) => setTel(e.target.value)} required />
         </Field>
-        <Field label="Contraseña" hint="Mínimo 4 caracteres.">
-          <input className="input" type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} required />
+        <Field label="Correo (opcional)">
+          <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+        </Field>
+        <Field label="Contraseña" hint="Mínimo 8 caracteres.">
+          <input className="input" type="password" autoComplete="new-password" minLength={8} value={pass} onChange={(e) => setPass(e.target.value)} required />
         </Field>
         <SeleccionRol value={rol} onChange={setRol} />
-        {rol === "conductor" && <SeleccionConductor clis={clis} value={link} onChange={setLink} />}
-        <EstadoOperacion {...op} texto="Crear usuario" disabled={!valid} />
+        {rol === "conductor" && <SeleccionConductor clis={sinVincular} value={link} onChange={(id) => {
+          setLink(id);
+          const found = clis.find((c) => c.id === id);
+          if (found) {
+            if (!nombre) setNombre(found.nombre);
+            if (!tel) setTel(found.telefono);
+          }
+        }} />}
+        <EstadoOperacion {...op} texto={initialCli ? "Crear acceso" : "Crear usuario"} disabled={!valid} />
       </form>
     </Modal>
   );
@@ -379,6 +648,7 @@ export function UsuarioForm({ clis, onClose, onDone }: AltaProps & { clis: Cli[]
 export function UserEditModal({ user, clis, onClose, onDone }: AltaProps & { user: Usuario; clis: Cli[] }) {
   const { push } = useToast();
   const op = useOperacion();
+  const [nombre, setNombre] = useState(user.name ?? "");
   const [tel, setTel] = useState(user.telefono ?? "");
   const [email, setEmail] = useState(user.email ?? "");
   const [pass, setPass] = useState("");
@@ -388,8 +658,10 @@ export function UserEditModal({ user, clis, onClose, onDone }: AltaProps & { use
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const emailVal = email.trim();
+    const nombreVal = nombre.trim();
     if (await op.guardar("/api/admin/users", "PATCH", {
       userId: user.id,
+      ...(nombreVal && nombreVal !== (user.name ?? "") ? { nombre: nombreVal } : {}),
       ...(tel.trim() !== (user.telefono ?? "") ? { telefono: tel.trim() } : {}),
       ...(emailVal === "" ? { email: null } : emailVal !== (user.email ?? "") ? { email: emailVal } : {}),
       ...(pass ? { newPassword: pass } : {}),
@@ -405,6 +677,9 @@ export function UserEditModal({ user, clis, onClose, onDone }: AltaProps & { use
   return (
     <Modal title="Editar usuario" onClose={() => { if (!op.guardando) onClose(); }}>
       <form className="grid gap-3" onSubmit={submit}>
+        <Field label="Nombre">
+          <input className="input" value={nombre} onChange={(e) => setNombre(e.target.value)} />
+        </Field>
         <Field label="Teléfono de acceso">
           <input className="input" type="tel" value={tel} onChange={(e) => setTel(e.target.value)} required />
         </Field>

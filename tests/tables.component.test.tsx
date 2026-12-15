@@ -2,14 +2,14 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ClientsTable, ContractsTable, FleetTable } from "@/components/admin/Tables";
-import type { Cli, ContractHealth, Ct, Veh } from "@/components/admin/types";
+import { ContractsTable, FleetTable, PeopleTable } from "@/components/admin/Tables";
+import type { Cli, ContractHealth, Ct, Usuario, Veh } from "@/components/admin/types";
 
 afterEach(() => cleanup());
 
 const vehs: Veh[] = [
-  { id: "v1", placa: "PMO-002", alias: "Norte", cuotaBase: 17000 },
-  { id: "v2", placa: "ABC-999", alias: null, cuotaBase: 25000 },
+  { id: "v1", placa: "PMO-002", alias: "Norte", cuotaBase: 17000, activa: 1 },
+  { id: "v2", placa: "ABC-999", alias: null, cuotaBase: 25000, activa: 1 },
 ];
 
 const cts: Ct[] = [
@@ -28,13 +28,14 @@ function filasBody() {
 }
 
 describe("FleetTable", () => {
-  it("muestra motos con badge Libre/Ocupada y deuda del health", () => {
-    render(<FleetTable vehs={vehs} cts={cts} health={health} loading={false} query="" />);
+  it("muestra vehículos con badge Libre/Ocupado/Inactivo y deuda del health", () => {
+    const conInactivo: Veh[] = [...vehs, { id: "v3", placa: "INA-001", alias: null, cuotaBase: 15000, activa: 0 }];
+    render(<FleetTable vehs={conInactivo} cts={cts} health={health} loading={false} query="" />);
     expect(screen.getByText("PMO-002")).toBeInTheDocument();
     expect(screen.getByText("Norte")).toBeInTheDocument();
-    expect(screen.getByText("Ocupada")).toBeInTheDocument();
+    expect(screen.getByText("Ocupado")).toBeInTheDocument();
     expect(screen.getByText("Libre")).toBeInTheDocument();
-    // v2 sin contrato: deuda 0
+    expect(screen.getByText("Inactivo")).toBeInTheDocument();
     const rows = filasBody();
     expect(rows[1].textContent).toContain("ABC-999");
   });
@@ -71,57 +72,149 @@ describe("FleetTable", () => {
     expect(rows[0].textContent).toContain("ABC-999");
   });
 
+  it("dispara acciones de Editar, Desactivar/Reactivar y Borrar (solo sin contratos)", async () => {
+    const user = userEvent.setup();
+    const onEditar = vi.fn();
+    const onActivar = vi.fn();
+    const onBorrar = vi.fn();
+    render(
+      <FleetTable
+        vehs={vehs}
+        cts={cts}
+        health={health}
+        loading={false}
+        query=""
+        onEditar={onEditar}
+        onActivar={onActivar}
+        onBorrar={onBorrar}
+      />,
+    );
+    const editBtns = screen.getAllByRole("button", { name: "Editar" });
+    await user.click(editBtns[0]);
+    expect(onEditar).toHaveBeenCalledWith(vehs[0], true);
+
+    const desactBtns = screen.getAllByRole("button", { name: "Desactivar" });
+    expect(desactBtns[0]).toBeDisabled(); // ocupado
+    await user.click(desactBtns[1]);
+    expect(onActivar).toHaveBeenCalledWith(vehs[1]);
+
+    // Solo v2 (sin contratos) tiene botón Borrar
+    const borrarBtns = screen.getAllByRole("button", { name: "Borrar" });
+    expect(borrarBtns).toHaveLength(1);
+    await user.click(borrarBtns[0]);
+    expect(onBorrar).toHaveBeenCalledWith(vehs[1]);
+  });
+
   it("loading muestra skeleton y vacío muestra Empty", () => {
     const { rerender } = render(
       <FleetTable vehs={[]} cts={[]} health={{}} loading={true} query="" />,
     );
     expect(screen.queryByText("PMO-002")).not.toBeInTheDocument();
     rerender(<FleetTable vehs={[]} cts={[]} health={{}} loading={false} query="" />);
-    expect(screen.getByText("Sin motos")).toBeInTheDocument();
+    expect(screen.getByText("Sin vehículos")).toBeInTheDocument();
   });
 });
 
-describe("ClientsTable", () => {
+describe("PeopleTable", () => {
   const letras = "ABCDEFGHIJK".split("");
   const clis: Cli[] = letras.map((l) => ({ id: `c${l}`, nombre: `Cliente ${l}`, telefono: `300${l}` }));
   const conLink: Cli[] = [
-    { id: "cA", nombre: "Cliente A", telefono: "300A", userId: "u1" },
-    { id: "cB", nombre: "Cliente B", telefono: "300B" },
+    { id: "cA", nombre: "Cliente A", telefono: "300111", userId: "u1" },
+    { id: "cB", nombre: "Cliente B", telefono: "300222" },
+  ];
+  const users: Usuario[] = [
+    {
+      id: "u1", name: "Cliente A", email: "a@test.com", telefono: "300111",
+      rol: "conductor", activo: 1, createdAt: "2026-01-01",
+      cliente: { id: "cA", nombre: "Cliente A" }, borrable: false,
+    },
+    {
+      id: "u2", name: "Admin Uno", email: "admin@test.com", telefono: "300999",
+      rol: "admin", activo: 1, createdAt: "2026-01-01",
+      cliente: null, borrable: true,
+    },
   ];
   const ccts: Ct[] = [
     { id: "x1", vehicleId: "v1", clientId: "cA", fechaInicio: "2026-09-01", activo: 1, saldoInicial: 0, omitirDomingos: 0 },
     { id: "x2", vehicleId: "v2", clientId: "cA", fechaInicio: "2026-09-01", activo: 0, saldoInicial: 0, omitirDomingos: 0 },
   ];
+  const handlers = {
+    onEditarConductor: vi.fn(),
+    onDarAcceso: vi.fn(),
+    onBorrarConductor: vi.fn(),
+    onEditarUsuario: vi.fn(),
+    onActivarUsuario: vi.fn(),
+    onBorrarUsuario: vi.fn(),
+  };
 
   it("pagina de 10 en 10 con contador", async () => {
     const user = userEvent.setup();
-    render(<ClientsTable clis={clis} cts={[]} loading={false} query="" />);
-    expect(screen.getByText("1/2 · 11 conductores")).toBeInTheDocument();
+    render(<PeopleTable clis={clis} users={[]} cts={[]} loading={false} query="" {...handlers} />);
+    expect(screen.getByText("1/2 · 11 registros")).toBeInTheDocument();
     expect(screen.getByText("Cliente A")).toBeInTheDocument();
     expect(screen.queryByText("Cliente K")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Siguiente" }));
-    expect(screen.getByText("2/2 · 11 conductores")).toBeInTheDocument();
+    expect(screen.getByText("2/2 · 11 registros")).toBeInTheDocument();
     expect(screen.getByText("Cliente K")).toBeInTheDocument();
     expect(screen.queryByText("Cliente A")).not.toBeInTheDocument();
   });
 
-  it("badge Vinculado vs Sin usuario y conteo de contratos", () => {
-    render(<ClientsTable clis={conLink} cts={ccts} loading={false} query="" />);
-    expect(screen.getByText("Vinculado")).toBeInTheDocument();
-    expect(screen.getByText("Sin usuario")).toBeInTheDocument();
+  it("unifica conductores vinculados, conductores sin acceso y usuarios de equipo", () => {
+    render(<PeopleTable clis={conLink} users={users} cts={ccts} loading={false} query="" {...handlers} />);
+    expect(screen.getAllByText("Activo")).toHaveLength(2);
+    expect(screen.getByText("Sin acceso")).toBeInTheDocument();
+    expect(screen.getByText("Administrador")).toBeInTheDocument();
     const rowA = screen.getByText("Cliente A").closest("tr")!;
-    expect(within(rowA).getByText("2")).toBeInTheDocument(); // 2 contratos
+    expect(within(rowA).getByText("2 contratos")).toBeInTheDocument();
   });
 
-  it("filtra por nombre o teléfono", () => {
-    render(<ClientsTable clis={conLink} cts={[]} loading={false} query="cliente b" />);
+  it("filtra por tipo de persona y búsqueda", () => {
+    const { rerender } = render(
+      <PeopleTable clis={conLink} users={users} cts={[]} loading={false} query="" filter="sin_acceso" {...handlers} />,
+    );
     expect(screen.queryByText("Cliente A")).not.toBeInTheDocument();
     expect(screen.getByText("Cliente B")).toBeInTheDocument();
+    expect(screen.queryByText("Admin Uno")).not.toBeInTheDocument();
+
+    rerender(<PeopleTable clis={conLink} users={users} cts={[]} loading={false} query="" filter="equipo" {...handlers} />);
+    expect(screen.getByText("Admin Uno")).toBeInTheDocument();
+    expect(screen.queryByText("Cliente B")).not.toBeInTheDocument();
+
+    rerender(<PeopleTable clis={conLink} users={users} cts={[]} loading={false} query="cliente b" filter="todos" {...handlers} />);
+    expect(screen.getByText("Cliente B")).toBeInTheDocument();
+    expect(screen.queryByText("Cliente A")).not.toBeInTheDocument();
+  });
+
+  it("dispara acciones de editar conductor, dar acceso y borrar", async () => {
+    const user = userEvent.setup();
+    const onEditarConductor = vi.fn();
+    const onDarAcceso = vi.fn();
+    const onBorrarConductor = vi.fn();
+    render(
+      <PeopleTable
+        clis={conLink}
+        users={users}
+        cts={ccts}
+        loading={false}
+        query=""
+        {...handlers}
+        onEditarConductor={onEditarConductor}
+        onDarAcceso={onDarAcceso}
+        onBorrarConductor={onBorrarConductor}
+      />,
+    );
+    const rowB = screen.getByText("Cliente B").closest("tr")!;
+    await user.click(within(rowB).getByRole("button", { name: "Editar" }));
+    expect(onEditarConductor).toHaveBeenCalledWith(conLink[1], null, 0);
+    await user.click(within(rowB).getByRole("button", { name: "Dar acceso" }));
+    expect(onDarAcceso).toHaveBeenCalledWith(conLink[1]);
+    await user.click(within(rowB).getByRole("button", { name: "Borrar" }));
+    expect(onBorrarConductor).toHaveBeenCalledWith(conLink[1]);
   });
 
   it("vacío muestra Empty", () => {
-    render(<ClientsTable clis={[]} cts={[]} loading={false} query="" />);
-    expect(screen.getByText("Sin conductores")).toBeInTheDocument();
+    render(<PeopleTable clis={[]} users={[]} cts={[]} loading={false} query="" {...handlers} />);
+    expect(screen.getByText("Sin registros")).toBeInTheDocument();
   });
 });
 
