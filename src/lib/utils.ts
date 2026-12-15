@@ -10,6 +10,21 @@ export const fmtCOP = (v: number) =>
     maximumFractionDigits: 0,
   }).format(v) + " COP";
 
+const formatoFecha = {
+  medium: new Intl.DateTimeFormat("es-CO", { dateStyle: "medium", timeZone: "America/Bogota" }),
+  full: new Intl.DateTimeFormat("es-CO", { dateStyle: "full", timeZone: "America/Bogota" }),
+};
+
+export function fmtFecha(fecha: string, estilo: keyof typeof formatoFecha = "medium") {
+  const dia = new Date(`${fecha}T12:00:00Z`);
+  if (Number.isNaN(dia.getTime())) return fecha;
+  return formatoFecha[estilo].format(dia);
+}
+
+export function hrefContrato(id: string) {
+  return `/?contrato=${encodeURIComponent(id)}`;
+}
+
 export const todayISO = () => new Date().toISOString().slice(0, 10);
 
 // Hoy en hora de Colombia (America/Bogota), formato YYYY-MM-DD
