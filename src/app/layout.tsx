@@ -1,15 +1,34 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
 import "./globals.css";
 
+const lexend = localFont({
+  src: "../assets/fonts/lexend.woff2",
+  weight: "400 800",
+  variable: "--font-lexend",
+  display: "swap",
+});
+const source = localFont({
+  src: "../assets/fonts/sourcesans3.woff2",
+  weight: "400 700",
+  variable: "--font-source",
+  display: "swap",
+});
+
 export const metadata: Metadata = {
-  title: "CuotaMoto - Pagos de alquiler",
-  description: "Control de cuota diaria, pagos y deuda por moto",
+  title: { default: "Rodavía | Cobros y alquiler de motos", template: "%s | Rodavía" },
+  description: "Control de cuotas, pagos y saldos del alquiler de motos.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#f6f7f2",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="es" className="h-full antialiased">
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html lang="es-CO" className={`${lexend.variable} ${source.variable} antialiased`}>
+      <body>{children}</body>
     </html>
   );
 }
