@@ -12,14 +12,15 @@ import { db } from "@/server/db";
 import { contracts, payments } from "@/server/db/schema";
 import { hoyBogota } from "@/lib/utils";
 import { POST, DELETE } from "@/app/api/payments/route";
-import { auditByAccion, fixture, migrateTestDb } from "./helpers";
+import { auditByAccion, fixture, migrateTestDb, mkUser } from "./helpers";
 
 const ADMIN = { id: "u-test-admin", rol: "admin" } as const;
+let cobradorId: string;
 
-function post(body: unknown) {
+function post(body: Record<string, unknown>) {
   return POST(new Request("http://localhost/api/payments", {
     method: "POST",
-    body: JSON.stringify(body),
+    body: JSON.stringify({ cobradorId, ...body }),
   }));
 }
 
@@ -29,8 +30,9 @@ function denyOnce(status: 401 | 403) {
   );
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   migrateTestDb();
+  cobradorId = await mkUser("cobrador");
 });
 
 beforeEach(() => {
@@ -106,14 +108,15 @@ describe("POST /api/payments", () => {
 });
 
 describe("DELETE /api/payments", () => {
-  it("admin borra con auditoría borrar_pago", async () => {
+  it("admin anula y conserva el pago con auditoría borrar_pago", async () => {
     const ct = await fixture({ inicio: "2026-09-01" });
     const j = await (await post({ contractId: ct, monto: 9000 })).json();
     const del = await DELETE(new Request(`http://localhost/api/payments?id=${j.payment.id}`));
     expect(del.status).toBe(200);
-    expect(
-      await db.select().from(payments).where(eq(payments.id, j.payment.id)),
-    ).toHaveLength(0);
+    const guardado = db.select().from(payments).where(eq(payments.id, j.payment.id)).get();
+    expect(guardado?.anuladoEn).toBeTruthy();
+    const { getLedger } = await import("@/server/db/ledger");
+    expect((await getLedger(ct)).at(-1)?.totalPagado).toBe(0);
     const rows = await auditByAccion("borrar_pago");
     expect(rows.filter((r) => r.entidadId === j.payment.id)).toHaveLength(1);
   });

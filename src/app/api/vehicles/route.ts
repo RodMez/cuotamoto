@@ -1,6 +1,7 @@
 import { identity, requireRole } from "@/server/authz";
 import { db } from "@/server/db";
-import { vehicles, contracts, clients } from "@/server/db/schema";
+import { vehicles, contracts, clients, users } from "@/server/db/schema";
+import { and, asc, eq } from "drizzle-orm";
 import { uid, nowISO } from "@/lib/utils";
 import { audit } from "@/server/db/audit";
 
@@ -25,7 +26,9 @@ export async function GET() {
       clients: myClient ? [myClient] : [],
     });
   }
-  return Response.json({ rol: me.rol, vehicles: vehs, contracts: cts, clients: clis });
+  const cobradores = me.rol === "admin" ? db.select({ id: users.id, nombre: users.name }).from(users)
+    .where(and(eq(users.rol, "cobrador"), eq(users.activo, 1))).orderBy(asc(users.name), asc(users.id)).all() : undefined;
+  return Response.json({ rol: me.rol, vehicles: vehs, contracts: cts, clients: clis, cobradores });
 }
 
 export async function POST(req: Request) {
