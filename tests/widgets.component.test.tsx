@@ -123,7 +123,7 @@ describe("Charts", () => {
       />,
     );
     expect(screen.getByRole("img", { name: /Recaudo\. Valores: 5000, 9000/ })).toBeInTheDocument();
-    expect(screen.getByText(/máx .* · 2 días/)).toBeInTheDocument();
+    expect(screen.getByText(/Máximo .*9[.,]000 COP/)).toBeInTheDocument();
   });
 
   it("TopBars vacío celebra y con items etiqueta cada barra", () => {

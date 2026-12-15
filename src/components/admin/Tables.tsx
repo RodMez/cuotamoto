@@ -1,6 +1,7 @@
 "use client";
 import { useMemo, useState } from "react";
-import { fmtCOP } from "@/lib/utils";
+import { ArrowDown, ArrowDownUp, ArrowUp } from "lucide-react";
+import { fmtCOP, fmtFecha } from "@/lib/utils";
 import type { Cli, ContractHealth, Ct, Usuario, Veh } from "./types";
 import { Empty, SkeletonRows } from "./ui";
 
@@ -18,11 +19,12 @@ function useSort() {
 }
 
 function Th({ label, onClick, active, dir }: { label: string; onClick?: () => void; active?: boolean; dir?: 1 | -1 }) {
+  const Icon = active ? dir === 1 ? ArrowUp : ArrowDown : ArrowDownUp;
   return (
-    <th>
+    <th scope="col" aria-sort={active ? (dir === 1 ? "ascending" : "descending") : undefined}>
       {onClick ? (
-        <button onClick={onClick} className="inline-flex cursor-pointer items-center gap-1 uppercase hover:text-white">
-          {label} <span aria-hidden>{active ? (dir === 1 ? "▲" : "▼") : "·"}</span>
+        <button onClick={onClick} className="inline-flex min-h-11 cursor-pointer items-center gap-1.5 hover:text-primary">
+          {label}<Icon size={14} aria-hidden />
         </button>
       ) : (
         label
@@ -62,18 +64,19 @@ export function FleetTable({
   }, [vehs, cts, health, query, key, dir]);
 
   if (loading) return <SkeletonRows n={5} />;
-  if (rows.length === 0) return <Empty title="Sin motos" hint="Crea la primera moto con placa y cuota base." />;
+  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin motos"
+    hint={query.trim() ? "Prueba con otra placa o alias." : "Crea la primera moto con placa y cuota base."} /></div>;
 
   return (
-    <div className="overflow-x-auto scroll-thin">
-      <table className="dense w-full min-w-[640px]">
-        <thead className="sticky top-0 bg-[#101a34]">
+    <div>
+      <table className="dense stack-table" role="table">
+        <thead className="sortable-head">
           <tr>
             <Th label="Placa" onClick={() => toggle("placa")} active={key === "placa"} dir={dir} />
             <Th label="Cuota base" onClick={() => toggle("cuota")} active={key === "cuota"} dir={dir} />
             <th>Estado</th>
             <Th label="Deuda" onClick={() => toggle("deuda")} active={key === "deuda"} dir={dir} />
-            <Th label="Días pend." onClick={() => toggle("dias")} active={key === "dias"} dir={dir} />
+            <Th label="Días pendientes" onClick={() => toggle("dias")} active={key === "dias"} dir={dir} />
           </tr>
         </thead>
         <tbody>
@@ -81,18 +84,18 @@ export function FleetTable({
             <tr key={r.v.id}>
               <td>
                 <p className="font-bold">{r.v.placa}</p>
-                {r.v.alias && <p className="text-xs text-slate-400">{r.v.alias}</p>}
+                {r.v.alias && <p className="text-sm text-muted">{r.v.alias}</p>}
               </td>
-              <td className="font-mono-num">{fmtCOP(r.v.cuotaBase)}</td>
-              <td>
+              <td className="font-mono-num" data-label="Cuota base">{fmtCOP(r.v.cuotaBase)}</td>
+              <td data-label="Estado">
                 {r.libre ? (
                   <span className="badge badge-ok">Libre</span>
                 ) : (
                   <span className="badge badge-pend">Ocupada</span>
                 )}
               </td>
-              <td className="font-mono-num font-bold">{fmtCOP(r.deuda)}</td>
-              <td className="font-mono-num">{r.diasPend}</td>
+              <td className="font-mono-num font-bold" data-label="Deuda">{fmtCOP(r.deuda)}</td>
+              <td className="font-mono-num" data-label="Días pendientes">{r.diasPend}</td>
             </tr>
           ))}
         </tbody>
@@ -113,15 +116,17 @@ export function ClientsTable({ clis, cts, loading, query }: { clis: Cli[]; cts: 
     return list.sort((a, b) => a.c.nombre.localeCompare(b.c.nombre));
   }, [clis, cts, query]);
   const pages = Math.max(1, Math.ceil(rows.length / per));
-  const view = rows.slice(page * per, page * per + per);
+  const pagina = Math.min(page, pages - 1);
+  const view = rows.slice(pagina * per, (pagina + 1) * per);
 
   if (loading) return <SkeletonRows n={5} />;
-  if (rows.length === 0) return <Empty title="Sin conductores" hint="Crea el conductor real con nombre y teléfono." />;
+  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin conductores"
+    hint={query.trim() ? "Prueba con otro nombre o teléfono." : "Registra un conductor con nombre y teléfono."} /></div>;
   return (
     <div className="space-y-2">
-      <div className="overflow-x-auto scroll-thin">
-        <table className="dense w-full min-w-[560px]">
-          <thead className="sticky top-0 bg-[#101a34]">
+      <div>
+        <table className="dense stack-table" role="table">
+          <thead>
             <tr>
               <th>Nombre</th>
               <th>Teléfono</th>
@@ -133,25 +138,25 @@ export function ClientsTable({ clis, cts, loading, query }: { clis: Cli[]; cts: 
             {view.map((r) => (
               <tr key={r.c.id}>
                 <td className="font-semibold">{r.c.nombre}</td>
-                <td className="font-mono-num">{r.c.telefono}</td>
-                <td className="font-mono-num">{r.n}</td>
-                <td>{r.c.userId ? <span className="badge badge-ok">✓ Vinculado</span> : <span className="badge badge-pend">Sin usuario</span>}</td>
+                <td className="font-mono-num" data-label="Teléfono">{r.c.telefono}</td>
+                <td className="font-mono-num" data-label="Contratos">{r.n}</td>
+                <td data-label="Acceso a Rodavía">{r.c.userId ? <span className="badge badge-ok">Vinculado</span> : <span className="badge badge-pend">Sin usuario</span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       {pages > 1 && (
-        <div className="flex items-center justify-between text-sm">
-            <span className="text-slate-400">
-              {page + 1}/{pages} · {rows.length} conductores
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-sm">
+            <span className="text-muted">
+              {pagina + 1}/{pages} · {rows.length} conductores
             </span>
           <div className="flex gap-2">
-            <button className="btn btn-ghost !min-h-[36px]" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
-              ←
+            <button className="btn btn-ghost" disabled={pagina === 0} onClick={() => setPage(pagina - 1)}>
+              Anterior
             </button>
-            <button className="btn btn-ghost !min-h-[36px]" disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>
-              →
+            <button className="btn btn-ghost" disabled={pagina + 1 >= pages} onClick={() => setPage(pagina + 1)}>
+              Siguiente
             </button>
           </div>
         </div>
@@ -194,17 +199,18 @@ export function ContractsTable({
   }, [cts, vehs, clis, health, query, filter]);
 
   if (loading) return <SkeletonRows n={5} />;
-  if (rows.length === 0) return <Empty title="Sin contratos" hint="Usa el wizard: moto libre + conductor + fecha de inicio." />;
+  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin contratos"
+    hint={query.trim() || filter !== "todos" ? "Prueba con otros filtros." : "Para crear un contrato necesitas una moto libre y un conductor."} /></div>;
   return (
-    <div className="overflow-x-auto scroll-thin">
-      <table className="dense w-full min-w-[720px]">
-        <thead className="sticky top-0 bg-[#101a34]">
+    <div>
+      <table className="dense stack-table" role="table">
+        <thead>
           <tr>
             <th>Moto / Conductor</th>
             <th>Inicio</th>
             <th>Saldo inicial</th>
             <th>Domingos</th>
-            <th>Deuda viva</th>
+            <th>Deuda</th>
             <th>Estado</th>
             <th><span className="sr-only">Acciones</span></th>
           </tr>
@@ -216,17 +222,18 @@ export function ContractsTable({
                 <p className="font-bold">
                   {r.placa} · {r.cliente}
                 </p>
-                <p className="font-mono-num text-xs text-slate-500">{r.c.activo === 1 ? "activo" : "inactivo"} · {r.c.id.slice(0, 6)}</p>
+                <p className="text-sm text-muted">{r.c.activo === 1 ? "Activo" : "Histórico"}</p>
               </td>
-              <td className="font-mono-num">{r.c.fechaInicio}</td>
-              <td className="font-mono-num">{fmtCOP(r.c.saldoInicial)}</td>
-              <td>{r.c.omitirDomingos === 1 ? <span className="badge badge-ok">Sin domingos</span> : <span className="badge badge-pend">Con domingos</span>}</td>
-              <td className="font-mono-num font-bold">{fmtCOP(r.deuda)}</td>
-              <td>
-                {r.pend === 0 && r.deuda <= 0 ? <span className="badge badge-ok">✓ Al día</span> : <span className="badge badge-pend">● {r.pend} pend.</span>}
+              <td data-label="Inicio">{fmtFecha(r.c.fechaInicio)}</td>
+              <td className="font-mono-num" data-label="Saldo inicial">{fmtCOP(r.c.saldoInicial)}</td>
+              <td data-label="Domingos">{r.c.omitirDomingos === 1 ? <span className="badge badge-ok">Sin domingos</span> : <span className="badge">Con domingos</span>}</td>
+              <td className="font-mono-num font-bold" data-label="Deuda">{fmtCOP(r.deuda)}</td>
+              <td data-label="Estado">
+                {r.pend === 0 && r.deuda <= 0 ? <span className="badge badge-ok">Al día</span>
+                  : <span className="badge badge-pend">{r.pend > 0 ? `${r.pend} pendientes` : "Con deuda"}</span>}
               </td>
               <td>
-                <button className="btn btn-ghost !min-h-[36px] text-xs" onClick={() => onAjustar(r.c.id)}>
+                <button className="btn btn-ghost" onClick={() => onAjustar(r.c.id)}>
                   Ajustar
                 </button>
               </td>
@@ -242,6 +249,7 @@ const ROL_BADGE: Record<string, string> = {
   admin: "badge-ok",
   viewer: "badge-pend",
 };
+const ROLES: Record<string, string> = { admin: "Administrador", cobrador: "Cobrador", conductor: "Conductor", viewer: "Consulta" };
 
 export function UsersTable({
   users,
@@ -263,49 +271,50 @@ export function UsersTable({
     let list = [...users];
     if (q)
       list = list.filter((u) =>
-        `${u.name ?? ""} ${u.email ?? ""} ${u.telefono ?? ""} ${u.rol}`.toLowerCase().includes(q),
+        `${u.name ?? ""} ${u.email ?? ""} ${u.telefono ?? ""} ${u.rol} ${ROLES[u.rol] ?? ""}`.toLowerCase().includes(q),
       );
     return list.sort((a, b) => (a.telefono ?? a.email ?? "").localeCompare(b.telefono ?? b.email ?? ""));
   }, [users, query]);
 
   if (loading) return <SkeletonRows n={4} />;
-  if (rows.length === 0) return <Empty title="Sin usuarios" hint="Crea el primero con teléfono y rol." />;
+  if (rows.length === 0) return <div className="px-4 pb-4"><Empty title="Sin usuarios"
+    hint={query.trim() ? "Prueba con otra búsqueda." : "Crea un usuario con teléfono y rol."} /></div>;
   return (
-    <div className="overflow-x-auto scroll-thin">
-      <table className="dense w-full min-w-[680px]">
-        <thead className="sticky top-0 bg-[#101a34]">
+    <div>
+      <table className="dense stack-table" role="table">
+        <thead>
           <tr>
             <th>Usuario</th>
             <th>Teléfono</th>
             <th>Rol</th>
             <th>Estado</th>
             <th>Vinculado a</th>
-            <th></th>
+            <th><span className="sr-only">Acciones</span></th>
           </tr>
         </thead>
         <tbody>
           {rows.map((u) => (
-            <tr key={u.id} className={u.activo === 0 ? "opacity-60" : ""}>
+            <tr key={u.id}>
               <td className="font-semibold">{u.name ?? u.telefono ?? u.email ?? "—"}</td>
-              <td className="font-mono-num">{u.telefono ?? "—"}</td>
-              <td>
-                <span className={`badge ${ROL_BADGE[u.rol] ?? ""}`}>{u.rol}</span>
+              <td className="font-mono-num" data-label="Teléfono">{u.telefono ?? "—"}</td>
+              <td data-label="Rol">
+                <span className={`badge ${ROL_BADGE[u.rol] ?? ""}`}>{ROLES[u.rol] ?? u.rol}</span>
               </td>
-              <td>
+              <td data-label="Estado">
                 {u.activo === 1 ? (
                   <span className="badge badge-ok">Activo</span>
                 ) : (
                   <span className="badge badge-pend">Inactivo</span>
                 )}
               </td>
-              <td className="text-sm text-slate-300">{u.cliente?.nombre ?? "—"}</td>
+              <td className="text-sm text-muted" data-label="Vinculado a">{u.cliente?.nombre ?? "—"}</td>
               <td>
-                <div className="flex gap-1">
-                  <button className="btn btn-ghost !min-h-[36px] text-xs" onClick={() => onEditar(u)}>
+                <div className="flex flex-wrap gap-1.5">
+                  <button className="btn btn-ghost" onClick={() => onEditar(u)}>
                     Editar
                   </button>
                   <button
-                    className="btn btn-ghost !min-h-[36px] text-xs"
+                    className="btn btn-ghost"
                     title={u.activo === 1 ? "Bloquea el acceso al instante" : "Reactiva el acceso"}
                     onClick={() => onActivar(u)}
                   >
@@ -313,7 +322,7 @@ export function UsersTable({
                   </button>
                   {u.borrable && (
                     <button
-                      className="btn btn-ghost !min-h-[36px] text-xs text-red-300"
+                      className="btn btn-danger"
                       title="Solo sin historial"
                       onClick={() => onBorrar(u)}
                     >

@@ -99,7 +99,7 @@ describe("ClientsTable", () => {
     expect(screen.getByText("1/2 · 11 conductores")).toBeInTheDocument();
     expect(screen.getByText("Cliente A")).toBeInTheDocument();
     expect(screen.queryByText("Cliente K")).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "→" }));
+    await user.click(screen.getByRole("button", { name: "Siguiente" }));
     expect(screen.getByText("2/2 · 11 conductores")).toBeInTheDocument();
     expect(screen.getByText("Cliente K")).toBeInTheDocument();
     expect(screen.queryByText("Cliente A")).not.toBeInTheDocument();
@@ -107,7 +107,7 @@ describe("ClientsTable", () => {
 
   it("badge Vinculado vs Sin usuario y conteo de contratos", () => {
     render(<ClientsTable clis={conLink} cts={ccts} loading={false} query="" />);
-    expect(screen.getByText("✓ Vinculado")).toBeInTheDocument();
+    expect(screen.getByText("Vinculado")).toBeInTheDocument();
     expect(screen.getByText("Sin usuario")).toBeInTheDocument();
     const rowA = screen.getByText("Cliente A").closest("tr")!;
     expect(within(rowA).getByText("2")).toBeInTheDocument(); // 2 contratos
@@ -166,7 +166,7 @@ describe("ContractsTable", () => {
     render(<ContractsTable {...base} filter="todos" onAjustar={onAjustar} />);
     expect(screen.getByText("Sin domingos")).toBeInTheDocument();
     expect(screen.getAllByText("Con domingos")).toHaveLength(2);
-    expect(screen.getByText("✓ Al día")).toBeInTheDocument();
+    expect(screen.getByText("Al día")).toBeInTheDocument();
     const btns = screen.getAllByRole("button", { name: "Ajustar" });
     await user.click(btns[0]); // primera fila = mayor deuda (c)
     expect(onAjustar).toHaveBeenCalledWith("c");
