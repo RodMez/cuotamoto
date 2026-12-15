@@ -42,7 +42,7 @@ async function main() {
     await db.insert(vehicles).values({
       id: vId,
       placa: "PMO-001",
-      alias: "Moto demo",
+      alias: "Vehículo demo",
       cuotaBase: 17000,
       activa: 1,
       createdAt: nowISO(),

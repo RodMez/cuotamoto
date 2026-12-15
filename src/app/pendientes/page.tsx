@@ -1,7 +1,7 @@
 import { identity } from "@/server/authz";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { Bike, ChevronRight } from "lucide-react";
+import { Car, ChevronRight } from "lucide-react";
 import { db } from "@/server/db";
 import { contracts, vehicles, clients } from "@/server/db/schema";
 import { getLedger } from "@/server/db/ledger";
@@ -26,7 +26,7 @@ export default async function Pendientes() {
   const clis = await db.select().from(clients);
 
   const rows: { id: string; placa: string; nombre: string; deuda: number; diasPend: number }[] = [];
-  const motos = new Map(vehs.map((v) => [v.id, v.placa]));
+  const vehiculos = new Map(vehs.map((v) => [v.id, v.placa]));
   const conductores = new Map(clis.map((c) => [c.id, c.nombre]));
   const hoy = hoyBogota();
   for (const ct of cts.filter((c) => c.activo === 1)) {
@@ -41,7 +41,7 @@ export default async function Pendientes() {
     if (deuda > 0) {
       rows.push({
         id: ct.id,
-        placa: motos.get(ct.vehicleId) ?? "Moto sin placa",
+        placa: vehiculos.get(ct.vehicleId) ?? "Vehículo sin placa",
         nombre: conductores.get(ct.clientId) ?? "Sin conductor",
         deuda,
         diasPend: contarDiasPendientes(ledger),
@@ -68,7 +68,7 @@ export default async function Pendientes() {
               {rows.map((r) => (
                 <li key={r.id}>
                   <Link className="contract-link my-1" href={hrefContrato(r.id)}>
-                    <span className="item-icon"><Bike size={20} aria-hidden /></span>
+                    <span className="item-icon"><Car size={20} aria-hidden /></span>
                     <span className="min-w-0">
                       <strong>{r.placa}</strong>
                       <span className="block break-words text-muted">{r.nombre}</span>

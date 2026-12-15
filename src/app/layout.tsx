@@ -16,8 +16,8 @@ const source = localFont({
 });
 
 export const metadata: Metadata = {
-  title: { default: "Rodavía | Cobros y alquiler de motos", template: "%s | Rodavía" },
-  description: "Control de cuotas, pagos y saldos del alquiler de motos.",
+  title: { default: "Rodavía | Cobros y alquiler de vehículos", template: "%s | Rodavía" },
+  description: "Control de cuotas, pagos y saldos del alquiler de vehículos.",
 };
 
 export const viewport: Viewport = {

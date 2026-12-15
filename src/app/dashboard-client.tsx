@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ArrowLeft, Bike, CalendarDays, ChevronRight, CircleDollarSign, Search, X } from "lucide-react";
+import { ArrowLeft, CalendarDays, Car, ChevronRight, CircleDollarSign, Search, X } from "lucide-react";
 import { fmtCOP, fmtFecha, hoyBogota, hrefContrato, uid } from "@/lib/utils";
 import { ledgerRecientePrimero, panelKpis } from "@/lib/dashboard-math";
 import { LedgerTable, type LedgerTablePago, type LedgerTableRow } from "@/components/ledger-table";
@@ -182,11 +182,11 @@ export default function DashboardClient({ rol }: { rol: Role }) {
   const hoy = hoyBogota();
   const contratos = useMemo(() => {
     if (!datos) return [];
-    const motos = new Map(datos.vehicles.map((v) => [v.id, v]));
+    const vehiculos = new Map(datos.vehicles.map((v) => [v.id, v]));
     const clientes = new Map(datos.clients.map((c) => [c.id, c.nombre]));
     return datos.contracts.map((ct) => {
-      const vehiculo = motos.get(ct.vehicleId);
-      return { ...ct, vehiculo, placa: vehiculo?.placa ?? "Moto sin placa", conductor: clientes.get(ct.clientId) ?? "Sin conductor" };
+      const vehiculo = vehiculos.get(ct.vehicleId);
+      return { ...ct, vehiculo, placa: vehiculo?.placa ?? "Vehículo sin placa", conductor: clientes.get(ct.clientId) ?? "Sin conductor" };
     }).sort((a, b) => b.activo - a.activo || a.placa.localeCompare(b.placa) || b.fechaInicio.localeCompare(a.fechaInicio));
   }, [datos]);
   const contrato = contratos.find((ct) => ct.id === id);
@@ -206,7 +206,7 @@ export default function DashboardClient({ rol }: { rol: Role }) {
       <header className="page-header">
         <div>
           <h1>Cobros</h1>
-          <p>{rol === "viewer" ? "Consulta el saldo y los movimientos de cada contrato." : "Consulta el saldo de una moto y registra su pago."}</p>
+          <p>{rol === "viewer" ? "Consulta el saldo y los movimientos de cada contrato." : "Consulta el saldo de un vehículo y registra su pago."}</p>
         </div>
         <time className="page-date" dateTime={hoy}><CalendarDays size={16} aria-hidden />{fmtFecha(hoy, "full")}</time>
       </header>
@@ -242,7 +242,7 @@ export default function DashboardClient({ rol }: { rol: Role }) {
                     <li key={ct.id}>
                       <Link className="contract-link" href={hrefContrato(ct.id)} scroll={false}
                         aria-current={ct.id === seleccionado ? "page" : undefined}>
-                        <span className="item-icon"><Bike size={20} aria-hidden /></span>
+                        <span className="item-icon"><Car size={20} aria-hidden /></span>
                         <span className="min-w-0">
                           <span className="flex flex-wrap items-center gap-1.5"><strong>{ct.placa}</strong><EstadoContrato activo={ct.activo} /></span>
                           <span className="block break-words text-[0.95rem]">{ct.conductor}</span>
@@ -269,7 +269,7 @@ export default function DashboardClient({ rol }: { rol: Role }) {
                   <ArrowLeft size={18} aria-hidden /> Volver a contratos
                 </Link>
                 <div className="card card-pad flex flex-wrap items-center gap-3">
-                  <span className="item-icon item-icon-lg"><Bike size={26} aria-hidden /></span>
+                  <span className="item-icon item-icon-lg"><Car size={26} aria-hidden /></span>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="break-words text-2xl" ref={titulo} tabIndex={-1} id="contrato-titulo">{contrato.placa}</h2>
@@ -287,9 +287,9 @@ export default function DashboardClient({ rol }: { rol: Role }) {
               </section>
             ) : contratos.length > 0 && (
               <div className="collection-placeholder card">
-                <span className="item-icon item-icon-lg"><Bike size={28} aria-hidden /></span>
+                <span className="item-icon item-icon-lg"><Car size={28} aria-hidden /></span>
                 <h2 className="text-xl">Selecciona un contrato</h2>
-                <p className="max-w-xs text-muted">Aquí puedes revisar la cuota, el saldo y el historial de la moto.</p>
+                <p className="max-w-xs text-muted">Aquí puedes revisar la cuota, el saldo y el historial del vehículo.</p>
               </div>
             )}
           </div>

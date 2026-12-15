@@ -46,7 +46,7 @@ export default function LoginPage() {
         <header><Brand size={44} /></header>
         <div className="login-content">
           <h1 className="view-title">Inicia sesión</h1>
-          <p className="mt-2 text-lg text-muted">Alquiler de motos y control de cobros.</p>
+          <p className="mt-2 text-lg text-muted">Alquiler de vehículos y control de cobros.</p>
           <form onSubmit={submit} className="mt-8 space-y-4" aria-busy={enviando}>
             <div className="space-y-1.5">
               <label className="field-label" htmlFor="identificador">Correo o teléfono</label>
