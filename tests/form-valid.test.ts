@@ -64,12 +64,13 @@ describe("puedeAvanzarWizard", () => {
 });
 
 describe("ajustePayload", () => {
-  it("alterna domingos y manda saldo solo si se escribió", () => {
-    expect(ajustePayload("ct1", "5000", 0)).toEqual({
+  it("aplica la opción de domingos elegida y envía el saldo solo si se escribió", () => {
+    expect(ajustePayload("ct1", "5000", true)).toEqual({
       contractId: "ct1",
       saldoInicial: 5000,
       omitirDomingos: 1,
     });
-    expect(ajustePayload("ct1", "", 1)).toEqual({ contractId: "ct1", omitirDomingos: 0 });
+    expect(ajustePayload("ct1", "", false)).toEqual({ contractId: "ct1", omitirDomingos: 0 });
+    expect(ajustePayload("ct1", "5000", false)).toEqual({ contractId: "ct1", saldoInicial: 5000, omitirDomingos: 0 });
   });
 });

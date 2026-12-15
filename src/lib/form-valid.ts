@@ -27,15 +27,15 @@ export function puedeAvanzarWizard(step: number, vehSel: string, cliSel: string)
   return vehSel !== "" && cliSel !== "";
 }
 
-/** Payload del AjusteModal: saldo solo si se escribió + alternancia de domingos. */
+/** El formulario envía el saldo inicial cuando se edita y la opción elegida para los domingos. */
 export function ajustePayload(
   contractId: string,
   saldo: string,
-  omitirDomingosActual: number,
+  omitirDomingos: boolean,
 ): { contractId: string; saldoInicial?: number; omitirDomingos: number } {
   const body: { contractId: string; saldoInicial?: number; omitirDomingos: number } = {
     contractId,
-    omitirDomingos: omitirDomingosActual === 1 ? 0 : 1,
+    omitirDomingos: omitirDomingos ? 1 : 0,
   };
   if (saldo !== "") body.saldoInicial = Number(saldo);
   return body;
