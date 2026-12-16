@@ -1,6 +1,7 @@
 import { identity, requireRole } from "@/server/authz";
 import { db } from "@/server/db";
-import { vehicles, contracts, clients, users } from "@/server/db/schema";
+import { cajaCerrada } from "@/server/db/caja";
+import { cajaMovimientos, vehicles, contracts, clients, users } from "@/server/db/schema";
 import { and, asc, eq } from "drizzle-orm";
 import { uid, nowISO } from "@/lib/utils";
 import { editarVehiculoSchema } from "@/lib/validators";
@@ -28,9 +29,17 @@ export async function GET() {
       clients: myClient ? [myClient] : [],
     });
   }
-  const cobradores = me.rol === "admin" ? db.select({ id: users.id, nombre: users.name }).from(users)
-    .where(and(eq(users.rol, "cobrador"), eq(users.activo, 1))).orderBy(asc(users.name), asc(users.id)).all() : undefined;
-  return Response.json({ rol: me.rol, vehicles: vehs, contracts: cts, clients: clis, cobradores });
+  const cajas = me.rol === "admin" || me.rol === "cobrador"
+    ? db.select({ id: users.id, nombre: users.name, cerrada: cajaCerrada }).from(users)
+        .leftJoin(cajaMovimientos, eq(users.id, cajaMovimientos.cobradorId))
+        .where(and(eq(users.rol, "cobrador"), eq(users.activo, 1), me.rol === "cobrador" ? eq(users.id, me.id) : undefined))
+        .groupBy(users.id).orderBy(asc(users.name), asc(users.id)).all()
+    : [];
+  return Response.json({
+    rol: me.rol, vehicles: vehs, contracts: cts, clients: clis,
+    cobradores: me.rol === "admin" ? cajas : undefined,
+    miCajaCerrada: me.rol === "cobrador" ? cajas[0]?.cerrada : undefined,
+  });
 }
 
 export async function POST(req: Request) {

@@ -11,7 +11,8 @@ function leerOperacion(b: Record<string, unknown>) {
   const { accion, cobradorId } = b;
   if (!cobradorId || typeof cobradorId !== "string") throw new MutationError(400, "Selecciona un cobrador");
   if (accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega"
-    && accion !== "corregir_apertura" && accion !== "ajustar" && accion !== "cerrar_jornada") {
+    && accion !== "corregir_apertura" && accion !== "ajustar" && accion !== "cerrar_jornada"
+    && accion !== "cerrar" && accion !== "reabrir") {
     throw new MutationError(400, "Acción de caja inválida");
   }
   const operacionId = idOperacion(b.operacionId);
@@ -54,13 +55,14 @@ function movimiento(
   if (op.revision !== undefined && op.revision !== caja.revision) {
     throw new MutationError(409, "La caja cambió. Actualiza Caja y revisa los movimientos antes de confirmar.");
   }
-  if (accion === "abrir") {
-    if (caja.apertura) throw new MutationError(409, "Esta caja ya tiene una apertura");
+  if (accion === "abrir" || accion === "reabrir") {
+    if (accion === "abrir" && caja.apertura) throw new MutationError(409, "Esta caja ya tiene una apertura");
+    if (accion === "reabrir" && !caja.cerrada) throw new MutationError(409, "La caja no está cerrada");
     const cobrador = tx.select({ id: users.id }).from(users).where(and(
       eq(users.id, cobradorId), eq(users.rol, "cobrador"), eq(users.activo, 1),
     )).get();
     if (!cobrador) throw new MutationError(400, "Selecciona un cobrador activo");
-    return { ...base, tipo: "apertura", monto };
+    return { ...base, tipo: accion === "abrir" ? "apertura" : "reapertura", monto };
   }
   if (!caja.apertura) throw new MutationError(409, "Abre la caja antes de registrar movimientos");
   if (caja.cerrada) throw new MutationError(409, "La caja está cerrada. Reábrela antes de operar.");
@@ -94,6 +96,9 @@ function movimiento(
       if (op.fecha !== hoy) throw new MutationError(409, "Cambió el día en Bogotá. Actualiza Caja.");
       if (caja.ultimoCorte === hoy) throw new MutationError(409, "Ya se cerró la jornada de hoy");
       return { ...base, tipo: "cierre_jornada", arqueo: arqueoJornada(tx, cobradorId, hoy, caja) };
+    case "cerrar":
+      if (caja.saldo !== 0) throw new MutationError(409, "Concilia el saldo hasta dejarlo en cero antes de cerrar la caja");
+      return { ...base, tipo: "cierre" };
   }
 }
 

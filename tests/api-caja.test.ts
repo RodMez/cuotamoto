@@ -2,14 +2,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { and, eq } from "drizzle-orm";
 import { hoyBogota, sumarDias, uid } from "@/lib/utils";
 import { db } from "@/server/db";
-import { cajaMovimientos, ledgerDays } from "@/server/db/schema";
+import { cajaMovimientos, ledgerDays, payments, users } from "@/server/db/schema";
 import * as auditoria from "@/server/db/audit";
 import { MutationError } from "@/server/mutation";
 import { ensureDays } from "@/server/db/ensure";
 import { getLedger } from "@/server/db/ledger";
 import type { Role } from "@/server/db/schema";
 import { GET as consultarCaja, POST as registrarCaja } from "@/app/api/caja/route";
-import { POST as pago, PATCH as corregirPago } from "@/app/api/payments/route";
+import { DELETE as anularPago, POST as pago, PATCH as corregirPago } from "@/app/api/payments/route";
+import { GET as consultarVehiculos } from "@/app/api/vehicles/route";
 import { GET as consultarLedger, POST as generarLedger, PATCH as corregirDia } from "@/app/api/ledger/route";
 import { DELETE as borrarUsuario } from "@/app/api/admin/users/route";
 import { auditByAccion, fixture, migrateTestDb, mkUser } from "./helpers";
@@ -184,14 +185,14 @@ describe("Administración de caja", () => {
     expect((await getLedger(contractId)).at(-1)?.totalPagado).toBe(25000);
   });
 
-  it("valida importes, motivos y diferencias", async () => {
+  it("valida importes, motivos y diferencias, incluso cuando se intenta cerrar con excedente", async () => {
     expect((await operar("ajustar", { monto: 150, motivo: "Sin apertura" })).status).toBe(409);
     await abrir(100);
     for (const monto of [0, 0.1, "x", null, Number.MAX_SAFE_INTEGER]) {
       expect((await operar("ajustar", { monto, motivo: "Prueba" })).status).toBe(400);
     }
     expect((await operar("corregir_apertura", { monto: -1, motivo: "Negativo" })).status).toBe(400);
-    for (const accion of ["ajustar", "corregir_apertura"]) {
+    for (const accion of ["ajustar", "corregir_apertura", "cerrar", "reabrir"]) {
       const monto = accion === "ajustar" || accion === "corregir_apertura" ? 50 : undefined;
       expect((await operar(accion, { monto, motivo: "  " })).status).toBe(400);
     }
@@ -200,6 +201,7 @@ describe("Administración de caja", () => {
     expect(respuesta.status).toBe(409);
     expect(await respuesta.json()).toMatchObject({ codigo: "DIFERENCIA_CAJA", diferencia: 50 });
     expect((await operar("ajustar", { ...ajuste, diferenciaConfirmada: 50 })).status).toBe(200);
+    expect((await operar("cerrar", { motivo: "Fin" })).status).toBe(409);
     expect((await caja()).seleccion).toMatchObject({ saldo: -50, cerrada: false });
     expect((await operar("corregir_apertura", { monto: 0, motivo: "Recuento" })).status).toBe(409);
     expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(200);
@@ -284,9 +286,59 @@ describe("Administración de caja", () => {
       { accion: "cerrar_jornada", revision: 1 },
       { accion: "cerrar_jornada", fecha: "2026-02-31", revision: 1 },
       { accion: "ajustar", monto: 1000, motivo: "Sin revisión" },
+      { accion: "cerrar", monto: 1000, motivo: "Prueba", revision: 1 },
       { accion: "editar_saldo", monto: 50000, revision: 1 },
     ]) expect((await enviar(campos)).status).toBe(400);
     expect((await caja()).seleccion).toMatchObject({ revision: 1, saldo: 0, cerrada: false });
+  });
+
+  it("bloquea cobros, ajustes, anulaciones y reversiones hasta reabrir con saldo cero", async () => {
+    await abrir();
+    const contractId = await fixture({ inicio: hoyBogota() });
+    const cobro = await cobrar(contractId, 17000);
+    const cierre = { motivo: "Fin de ruta" };
+    expect((await operar("cerrar", cierre)).status).toBe(409);
+    const entrega = await operar("registrar_entrega", { monto: 17000 });
+    const entregaId = (await entrega.json()).movimientoId;
+    expect((await operar("cerrar", cierre)).status).toBe(200);
+    const estado = await caja();
+    expect(estado.seleccion).toMatchObject({ saldo: 0, cerrada: true, montoApertura: 0 });
+    expect(estado.arqueo).toBeNull();
+    const vehiculos = await (await consultarVehiculos()).json();
+    expect(vehiculos.cobradores).toContainEqual(expect.objectContaining({ id: cobradorId, cerrada: true }));
+    expect((await abrir(5000)).status).toBe(409);
+    expect((await operar("cerrar", cierre)).status).toBe(409);
+    expect((await operar("ajustar", { monto: 1000, motivo: "Cambio" })).status).toBe(409);
+    expect((await operar("revertir_entrega", { entregaId, motivo: "Duplicada" })).status).toBe(409);
+    expect((await operar("registrar_entrega", { monto: 1000 })).status).toBe(409);
+    expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(409);
+    expect((await corregirPago(req("payments", "PATCH", {
+      id: cobro.id, revision: 0, monto: 18000, motivo: "Recibo",
+    }))).status).toBe(409);
+    expect((await anularPago(req(`payments?id=${cobro.id}`, "DELETE"))).status).toBe(409);
+    const nuevo = await fixture({ inicio: hoyBogota() });
+    const intento = () => pago(req("payments", "POST", { contractId: nuevo, monto: 30000, cobradorId }));
+    expect((await intento()).status).toBe(409);
+    como(cobradorId, "cobrador");
+    expect((await (await consultarVehiculos()).json()).miCajaCerrada).toBe(true);
+    expect((await intento()).status).toBe(409);
+    expect(db.select().from(payments).where(eq(payments.contractId, nuevo)).all()).toHaveLength(0);
+    expect(db.select().from(ledgerDays).where(eq(ledgerDays.contractId, nuevo)).all()).toHaveLength(0);
+    expect((await getLedger(contractId)).at(-1)?.totalPagado).toBe(17000);
+    expect((await caja()).seleccion.revision).toBe(estado.seleccion.revision);
+
+    como(ADMIN.id, "admin");
+    const reabrir = { motivo: "Reasignación de ruta" };
+    db.update(users).set({ activo: 0 }).where(eq(users.id, cobradorId)).run();
+    expect((await operar("reabrir", reabrir)).status).toBe(400);
+    db.update(users).set({ activo: 1 }).where(eq(users.id, cobradorId)).run();
+    expect((await operar("reabrir", reabrir)).status).toBe(200);
+    expect((await operar("reabrir", reabrir)).status).toBe(409);
+    expect((await intento()).status).toBe(200);
+    expect((await caja()).seleccion).toMatchObject({ saldo: 30000, cerrada: false });
+    expect((await cierres()).movimientos).toMatchObject([
+      { tipo: "reapertura", motivo: reabrir.motivo }, { tipo: "cierre", motivo: cierre.motivo },
+    ]);
   });
 
   it("reserva las acciones al admin y limita la consulta de cierres al cobrador correspondiente", async () => {
@@ -295,7 +347,7 @@ describe("Administración de caja", () => {
     const otro = await mkUser("cobrador");
     for (const rol of ["cobrador", "conductor", "viewer"] as const) {
       como(cobradorId, rol);
-      for (const accion of ["corregir_apertura", "ajustar", "cerrar_jornada"]) {
+      for (const accion of ["corregir_apertura", "ajustar", "cerrar_jornada", "cerrar", "reabrir"]) {
         expect((await registrarCaja(req("caja", "POST", { accion, cobradorId }))).status).toBe(403);
       }
       expect((await consultarCaja(req(`caja?cobradorId=${otro}&vista=cierres`))).status).toBe(403);
