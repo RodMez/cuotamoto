@@ -24,7 +24,8 @@ export async function GET(req: Request) {
     if (!Number.isSafeInteger(pagina) || pagina < 1 || pagina > Number.MAX_SAFE_INTEGER / 30) {
       throw new MutationError(400, "Página inválida");
     }
-    return Response.json(getCaja(me, cobradorId, pagina), { headers: { "Cache-Control": "private, no-store" } });
+    const vista = getCaja(me, cobradorId, pagina, searchParams.get("vista") === "cierres");
+    return Response.json(vista, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return error instanceof Response ? error : mutationResponse(error);
   }

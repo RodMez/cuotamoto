@@ -10,13 +10,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("pide confirmar el importe por conciliar y refresca la Caja al guardar", async () => {
+function cajaPrueba(): CajaVista {
   const fecha = "2026-12-14";
   const seleccion: NonNullable<CajaVista["seleccion"]> = {
     cobradorId: "cobrador-1", nombre: "Luz", activo: 1, rol: "cobrador",
     apertura: fecha, saldo: 80000, cobradoHoy: 80000, entregadoHoy: 0,
+    revision: 2, montoApertura: 0, cerrada: false, saldoPrevio: 0, ultimoCorte: null,
   };
-  const vista: CajaVista = { cajas: [seleccion], seleccion, hoy: fecha, pagina: 1, movimientos: [], hayMas: false };
+  return {
+    cajas: [seleccion], seleccion, hoy: fecha, pagina: 1, movimientos: [], hayMas: false, soloCierres: false, corteHoy: null,
+    arqueo: { revision: 2, saldoAnterior: 0, posteriores: 0, ajustes: 0, entregado: 0, saldo: 80000,
+      cobros: [{ metodo: "nequi", monto: 80000 }] },
+  };
+}
+
+it("pide confirmar el importe por conciliar y refresca la Caja al guardar", async () => {
+  const vista = cajaPrueba();
+  const seleccion = vista.seleccion!;
+  const fecha = vista.hoy;
   const cambios: Record<string, unknown>[] = [];
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.method === "POST") {

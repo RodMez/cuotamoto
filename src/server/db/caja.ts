@@ -1,23 +1,74 @@
-import { and, asc, desc, eq, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
-import { hoyBogota } from "@/lib/utils";
+import { hoyBogota, sumarDias } from "@/lib/utils";
 import type { Identity } from "@/server/authz";
 import { motivoRequerido, MutationError } from "@/server/mutation";
 import { db } from "./index";
 import type { Tx } from "./ensure";
-import { cajaMovimientos, contracts, payments, users, vehicles } from "./schema";
+import { type ArqueoCaja, cajaMovimientos as mov, contracts, payments, users, vehicles } from "./schema";
+
+// Las transiciones se alternan en la transacción de escritura. No dependen
+// del orden de los UUID ni de que dos operaciones tengan horas distintas.
+export const cajaCerrada = sql<boolean>`count(case when ${mov.tipo} = 'cierre' then 1 end)
+  > count(case when ${mov.tipo} = 'reapertura' then 1 end)`.mapWith(Boolean);
+
+function columnasCaja(hoy: string) {
+  return {
+    apertura: sql<string | null>`max(case when ${mov.tipo} = 'apertura' then ${mov.fecha} end)`,
+    montoApertura: sql<number>`coalesce(sum(case when ${mov.tipo} in ('apertura', 'correccion_apertura')
+      then ${mov.monto} end), 0)`,
+    cerrada: cajaCerrada,
+    revision: sql<number>`count(${mov.id})`,
+    saldo: sql<number>`coalesce(sum(${mov.monto}), 0)`,
+    saldoPrevio: sql<number>`coalesce(sum(case when ${mov.fecha} < ${hoy} or ${mov.tipo} = 'apertura'
+      then ${mov.monto} end), 0)`,
+    cobradoHoy: sql<number>`coalesce(sum(case when ${mov.tipo} = 'cobro' and ${payments.fecha} = ${hoy}
+      and ${payments.anuladoEn} is null then ${payments.monto} end), 0)`,
+    entregadoHoy: sql<number>`coalesce(sum(case when ${mov.fecha} = ${hoy}
+      and ${mov.tipo} in ('entrega', 'reversion_entrega') then -${mov.monto} end), 0)`,
+    ultimoCorte: sql<string | null>`max(case when ${mov.tipo} = 'cierre_jornada' then ${mov.fecha} end)`,
+  };
+}
+
+export function estadoCaja(tx: Tx, cobradorId: string, hoy: string) {
+  return tx.select(columnasCaja(hoy)).from(mov)
+    .leftJoin(payments, eq(mov.pagoId, payments.id))
+    .where(eq(mov.cobradorId, cobradorId)).get()!;
+}
+
+export function arqueoJornada(
+  tx: Tx, cobradorId: string, hoy: string, caja: ReturnType<typeof estadoCaja>,
+): ArqueoCaja {
+  const ayer = sumarDias(hoy, -1);
+  const previo = tx.select({ arqueo: mov.arqueo }).from(mov).where(and(
+    eq(mov.cobradorId, cobradorId), eq(mov.tipo, "cierre_jornada"), eq(mov.fecha, ayer),
+  )).get()?.arqueo;
+  const saldoAnterior = previo?.saldo ?? caja.saldoPrevio;
+  const cobros = tx.select({ metodo: payments.metodo, monto: sql<number>`sum(${payments.monto})` })
+    .from(mov).innerJoin(payments, eq(mov.pagoId, payments.id))
+    .where(and(eq(mov.cobradorId, cobradorId), eq(mov.tipo, "cobro"), eq(mov.fecha, hoy), isNull(payments.anuladoEn)))
+    .groupBy(payments.metodo).orderBy(asc(payments.metodo)).all();
+
+  // Los cobros de hoy ya incluyen sus correcciones. El resto corresponde
+  // a ajustes manuales y correcciones de pagos de jornadas anteriores.
+  return {
+    revision: caja.revision, saldoAnterior, posteriores: caja.saldoPrevio - saldoAnterior,
+    cobros, ajustes: caja.saldo - caja.saldoPrevio - caja.cobradoHoy + caja.entregadoHoy,
+    entregado: caja.entregadoHoy, saldo: caja.saldo,
+  };
+}
 
 export function aperturaCaja(tx: Tx, cobradorId: string) {
-  return tx.select().from(cajaMovimientos).where(and(
-    eq(cajaMovimientos.cobradorId, cobradorId),
-    eq(cajaMovimientos.tipo, "apertura"),
+  return tx.select().from(mov).where(and(
+    eq(mov.cobradorId, cobradorId),
+    eq(mov.tipo, "apertura"),
   )).get();
 }
 
 export function cobroEnCaja(tx: Tx, pagoId: string) {
-  return tx.select().from(cajaMovimientos).where(and(
-    eq(cajaMovimientos.pagoId, pagoId),
-    eq(cajaMovimientos.tipo, "cobro"),
+  return tx.select().from(mov).where(and(
+    eq(mov.pagoId, pagoId),
+    eq(mov.tipo, "cobro"),
   )).get();
 }
 
@@ -29,8 +80,8 @@ export function validarDiferenciaCaja(
   motivo: unknown,
 ) {
   if (delta >= 0) return;
-  const { saldo } = tx.select({ saldo: sql<number>`coalesce(sum(${cajaMovimientos.monto}), 0)` })
-    .from(cajaMovimientos).where(eq(cajaMovimientos.cobradorId, cobradorId)).get()!;
+  const { saldo } = tx.select({ saldo: sql<number>`coalesce(sum(${mov.monto}), 0)` })
+    .from(mov).where(eq(mov.cobradorId, cobradorId)).get()!;
   const diferencia = -(saldo + delta);
   if (diferencia <= 0) return;
   if (diferenciaConfirmada !== diferencia) {
@@ -42,10 +93,10 @@ export function validarDiferenciaCaja(
 }
 
 const TAMANO_PAGINA = 30;
-const reverso = alias(cajaMovimientos, "reverso");
+const reverso = alias(mov, "reverso");
 const actor = alias(users, "actor_caja");
 
-export function getCaja(me: Identity, solicitado: string | null, pagina: number) {
+export function getCaja(me: Identity, solicitado: string | null, pagina: number, soloCierres = false) {
   return db.transaction((tx) => {
     const hoy = hoyBogota();
     const cajas = tx.select({
@@ -53,48 +104,41 @@ export function getCaja(me: Identity, solicitado: string | null, pagina: number)
       nombre: sql<string>`coalesce(${users.name}, 'Cobrador')`,
       activo: users.activo,
       rol: users.rol,
-      apertura: sql<string | null>`max(case when ${cajaMovimientos.tipo} = 'apertura' then ${cajaMovimientos.fecha} end)`,
-      saldo: sql<number>`coalesce(sum(${cajaMovimientos.monto}), 0)`,
-      cobradoHoy: sql<number>`sum(case
-        when ${cajaMovimientos.tipo} = 'cobro' and ${payments.fecha} = ${hoy}
-          and ${payments.anuladoEn} is null then ${payments.monto} else 0 end)`,
-      entregadoHoy: sql<number>`sum(case
-        when ${cajaMovimientos.fecha} = ${hoy} and ${cajaMovimientos.tipo} in ('entrega', 'reversion_entrega')
-          then -${cajaMovimientos.monto} else 0 end)`,
+      ...columnasCaja(hoy),
     }).from(users)
-      .leftJoin(cajaMovimientos, eq(users.id, cajaMovimientos.cobradorId))
-      .leftJoin(payments, eq(cajaMovimientos.pagoId, payments.id))
-      .where(me.rol === "admin"
-        ? or(eq(users.rol, "cobrador"), isNotNull(cajaMovimientos.id))
-        : eq(users.id, me.id))
+      .leftJoin(mov, eq(users.id, mov.cobradorId))
+      .leftJoin(payments, eq(mov.pagoId, payments.id))
+      .where(me.rol === "admin" ? or(eq(users.rol, "cobrador"), isNotNull(mov.id)) : eq(users.id, me.id))
       .groupBy(users.id).orderBy(desc(users.activo), asc(users.name), asc(users.id)).all();
 
     const seleccion = solicitado ? cajas.find((c) => c.cobradorId === solicitado) : cajas[0];
     if (solicitado && !seleccion) throw new MutationError(404, "Caja no encontrada");
 
+    const arqueo = seleccion?.apertura && !seleccion.cerrada && seleccion.ultimoCorte !== hoy
+      ? arqueoJornada(tx, seleccion.cobradorId, hoy, seleccion) : null;
+    const corteHoy = seleccion?.ultimoCorte === hoy ? tx.select({ arqueo: mov.arqueo }).from(mov)
+      .where(and(eq(mov.cobradorId, seleccion.cobradorId), eq(mov.tipo, "cierre_jornada"), eq(mov.fecha, hoy)))
+      .get()?.arqueo ?? null : null;
     const filas = !seleccion?.apertura ? [] : tx.select({
-      id: cajaMovimientos.id,
-      tipo: cajaMovimientos.tipo,
-      monto: cajaMovimientos.monto,
-      fecha: cajaMovimientos.fecha,
-      creadoEn: cajaMovimientos.creadoEn,
-      motivo: cajaMovimientos.motivo,
+      id: mov.id, tipo: mov.tipo, monto: mov.monto, fecha: mov.fecha,
+      creadoEn: mov.creadoEn, motivo: mov.motivo, arqueo: mov.arqueo,
       metodo: payments.metodo,
       placa: vehicles.placa,
       registradoPor: actor.name,
       revertida: sql<boolean>`${reverso.id} is not null`.mapWith(Boolean),
-    }).from(cajaMovimientos)
-      .leftJoin(reverso, eq(reverso.entregaId, cajaMovimientos.id))
-      .leftJoin(actor, eq(actor.id, cajaMovimientos.actorId))
-      .leftJoin(payments, eq(payments.id, cajaMovimientos.pagoId))
+    }).from(mov)
+      .leftJoin(reverso, eq(reverso.entregaId, mov.id))
+      .leftJoin(actor, eq(actor.id, mov.actorId))
+      .leftJoin(payments, eq(payments.id, mov.pagoId))
       .leftJoin(contracts, eq(contracts.id, payments.contractId))
       .leftJoin(vehicles, eq(vehicles.id, contracts.vehicleId))
-      .where(eq(cajaMovimientos.cobradorId, seleccion.cobradorId))
-      .orderBy(desc(cajaMovimientos.fecha), desc(cajaMovimientos.creadoEn), desc(cajaMovimientos.id))
+      .where(and(eq(mov.cobradorId, seleccion.cobradorId),
+        soloCierres ? inArray(mov.tipo, ["cierre_jornada", "cierre", "reapertura"]) : undefined))
+      .orderBy(desc(mov.fecha), desc(mov.creadoEn), desc(sql`"caja_movimientos".rowid`))
       .limit(TAMANO_PAGINA + 1).offset((pagina - 1) * TAMANO_PAGINA).all();
 
     return {
-      cajas, seleccion, hoy, pagina,
+      cajas, seleccion, hoy, pagina, soloCierres, arqueo, corteHoy,
       movimientos: filas.slice(0, TAMANO_PAGINA),
       hayMas: filas.length > TAMANO_PAGINA,
     };
