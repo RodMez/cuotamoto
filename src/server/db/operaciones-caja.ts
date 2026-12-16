@@ -10,7 +10,8 @@ import { cajaMovimientos as mov, users } from "./schema";
 function leerOperacion(b: Record<string, unknown>) {
   const { accion, cobradorId } = b;
   if (!cobradorId || typeof cobradorId !== "string") throw new MutationError(400, "Selecciona un cobrador");
-  if (accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega") {
+  if (accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega"
+    && accion !== "corregir_apertura" && accion !== "ajustar") {
     throw new MutationError(400, "Acción de caja inválida");
   }
   const operacionId = idOperacion(b.operacionId);
@@ -22,16 +23,17 @@ function leerOperacion(b: Record<string, unknown>) {
   if (accion === "revertir_entrega" && (typeof entregaId !== "string" || !entregaId)) {
     throw new MutationError(400, "Selecciona una entrega");
   }
-  const conMonto = accion === "abrir" || accion === "registrar_entrega";
+  const conMonto = accion === "abrir" || accion === "registrar_entrega" || accion === "ajustar" || accion === "corregir_apertura";
   const monto = conMonto ? enteroCOP(b.monto) : 0;
-  if ((!conMonto && b.monto !== undefined) || monto < 0
-    || (accion === "registrar_entrega" && monto === 0)) {
+  if ((!conMonto && b.monto !== undefined) || (accion !== "ajustar" && monto < 0)
+    || ((accion === "registrar_entrega" || accion === "ajustar") && monto === 0)) {
     throw new MutationError(400, "Importe inválido para este movimiento");
   }
   const requiereMotivo = accion !== "abrir" && accion !== "registrar_entrega";
   const motivo = requiereMotivo || b.motivo ? motivoRequerido(b.motivo) : null;
+  const requiereRevision = accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega";
   const revision = b.revision;
-  if (revision !== undefined
+  if ((requiereRevision || revision !== undefined)
     && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)) {
     throw new MutationError(400, "Falta la revisión de la caja. Actualiza Caja.");
   }
@@ -81,6 +83,13 @@ function movimiento(
       }
       return { ...base, tipo: "reversion_entrega", monto: -entrega.monto, fecha: entrega.fecha, entregaId: entrega.id };
     }
+    case "corregir_apertura": {
+      const delta = monto - caja.montoApertura;
+      if (!delta) throw new MutationError(400, "El importe de apertura no cambió");
+      return { ...base, tipo: "correccion_apertura", monto: delta };
+    }
+    case "ajustar":
+      return { ...base, tipo: "ajuste", monto };
   }
 }
 
@@ -107,7 +116,7 @@ export function registrarMovimientoCaja(actorId: string, datos: Record<string, u
       antes: { saldo: caja.saldo, montoApertura: caja.montoApertura, cerrada: caja.cerrada },
       despues: {
         ...row, saldo: caja.saldo + row.monto,
-        montoApertura: row.tipo === "apertura" ? op.monto : caja.montoApertura,
+        montoApertura: row.tipo === "apertura" || row.tipo === "correccion_apertura" ? op.monto : caja.montoApertura,
         cerrada: row.tipo === "cierre",
       },
     });

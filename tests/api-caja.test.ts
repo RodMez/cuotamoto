@@ -46,6 +46,13 @@ async function caja(id = cobradorId) {
   return res.json();
 }
 
+async function operar(accion: string, extras: Record<string, unknown> = {}) {
+  const { seleccion } = await caja();
+  return registrarCaja(req("caja", "POST", {
+    accion, cobradorId, operacionId: uid(), revision: seleccion.revision, ...extras,
+  }));
+}
+
 beforeAll(() => migrateTestDb());
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -129,6 +136,64 @@ describe("Caja del cobrador", () => {
     expect((await getLedger(contractId))[0].totalPagado).toBe(0);
     expect((await caja()).seleccion).toMatchObject({ saldo: -100000, cobradoHoy: 0 });
     expect((await auditByAccion("anular_pago")).some((a) => a.entidadId === cobro.id)).toBe(true);
+  });
+});
+
+describe("Administración de caja", () => {
+  it("corrige la última apertura sin alterar el original ni la cuenta del conductor", async () => {
+    await abrir(500000);
+    const contractId = await fixture({ inicio: hoyBogota() });
+    await cobrar(contractId, 25000);
+    const { seleccion } = await caja();
+    const op = {
+      monto: 350000, motivo: "Conteo inicial corregido", revision: seleccion.revision, operacionId: uid(),
+    };
+    const primera = await operar("corregir_apertura", op);
+    expect(primera.status).toBe(200);
+    const { movimientoId } = await primera.json();
+    expect(await (await operar("corregir_apertura", op)).json()).toEqual({ ok: true, movimientoId });
+    expect((await operar("corregir_apertura", { ...op, monto: 250000 })).status).toBe(409);
+    expect((await operar("corregir_apertura", { ...op, operacionId: uid() })).status).toBe(409);
+    const registros = (await auditByAccion("corregir_apertura_caja")).filter((r) => r.entidadId === movimientoId);
+    expect(registros).toHaveLength(1);
+    expect(registros[0].userId).toBe(ADMIN.id);
+    expect(JSON.parse(registros[0].antes!)).toMatchObject({ saldo: 525000, montoApertura: 500000 });
+    expect(JSON.parse(registros[0].despues!)).toMatchObject({
+      saldo: 375000, montoApertura: 350000, monto: -150000, motivo: op.motivo,
+    });
+    expect((await operar("corregir_apertura", { monto: 350000, motivo: "Sin cambio" })).status).toBe(400);
+    expect((await operar("corregir_apertura", { monto: 360000, motivo: "Recibo adicional" })).status).toBe(200);
+    expect((await operar("ajustar", { monto: -10000, motivo: "Salida justificada" })).status).toBe(200);
+    expect((await operar("ajustar", { monto: 5000, motivo: "Reintegro" })).status).toBe(200);
+    const vista = await caja();
+    expect(vista.seleccion).toMatchObject({ saldo: 380000, montoApertura: 360000, cobradoHoy: 25000 });
+    expect(vista.movimientos).toEqual(expect.arrayContaining([
+      expect.objectContaining({ tipo: "apertura", monto: 500000 }),
+      expect.objectContaining({ tipo: "correccion_apertura", monto: -150000 }),
+      expect.objectContaining({ tipo: "correccion_apertura", monto: 10000 }),
+    ]));
+    expect(vista.arqueo).toMatchObject({ saldoAnterior: 500000, ajustes: -145000, saldo: 380000 });
+    expect((await getLedger(contractId)).at(-1)?.totalPagado).toBe(25000);
+  });
+
+  it("valida importes, motivos y diferencias", async () => {
+    expect((await operar("ajustar", { monto: 150, motivo: "Sin apertura" })).status).toBe(409);
+    await abrir(100);
+    for (const monto of [0, 0.1, "x", null, Number.MAX_SAFE_INTEGER]) {
+      expect((await operar("ajustar", { monto, motivo: "Prueba" })).status).toBe(400);
+    }
+    expect((await operar("corregir_apertura", { monto: -1, motivo: "Negativo" })).status).toBe(400);
+    for (const accion of ["ajustar", "corregir_apertura"]) {
+      const monto = accion === "ajustar" || accion === "corregir_apertura" ? 50 : undefined;
+      expect((await operar(accion, { monto, motivo: "  " })).status).toBe(400);
+    }
+    const ajuste = { monto: -150, motivo: "Faltante verificado" };
+    const respuesta = await operar("ajustar", ajuste);
+    expect(respuesta.status).toBe(409);
+    expect(await respuesta.json()).toMatchObject({ codigo: "DIFERENCIA_CAJA", diferencia: 50 });
+    expect((await operar("ajustar", { ...ajuste, diferenciaConfirmada: 50 })).status).toBe(200);
+    expect((await caja()).seleccion).toMatchObject({ saldo: -50, cerrada: false });
+    expect((await operar("corregir_apertura", { monto: 0, motivo: "Recuento" })).status).toBe(409);
   });
 });
 
