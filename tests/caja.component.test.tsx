@@ -71,6 +71,42 @@ function simularCaja(vista: CajaVista, guardar: (peticion: Record<string, unknow
   return fetchMock;
 }
 
+async function masAcciones(nombre: string) {
+  fireEvent.click(await screen.findByRole("button", { name: "Más acciones de caja" }));
+  fireEvent.click(screen.getByRole("button", { name: nombre }));
+  return within(screen.getByRole("dialog"));
+}
+
+it("previsualiza el efecto de corregir la apertura y de descontar un ajuste con motivo", async () => {
+  const vista = cajaPrueba();
+  const guardar = vi.fn();
+  simularCaja(vista, guardar);
+  render(<CajaClient esAdmin />);
+  const apertura = await masAcciones("Corregir apertura");
+  const confirmar = apertura.getByRole("button", { name: "Corregir apertura" });
+  expect(confirmar).toBeDisabled();
+  fireEvent.change(apertura.getByLabelText("Nuevo saldo de apertura en COP"), { target: { value: "20000" } });
+  expect(apertura.getByText("Saldo después del cambio").nextElementSibling).toHaveTextContent(/100[.,]000 COP/);
+  expect(apertura.getByLabelText("Motivo")).toBeRequired();
+  fireEvent.change(apertura.getByLabelText("Motivo"), { target: { value: "Recibo inicial" } });
+  fireEvent.click(confirmar);
+  expect(await screen.findByText("Apertura corregida.")).toBeVisible();
+  expect(guardar).toHaveBeenCalledWith(expect.objectContaining({
+    accion: "corregir_apertura", revision: 2, monto: 20000, motivo: "Recibo inicial",
+  }));
+
+  const ajuste = await masAcciones("Realizar ajuste");
+  fireEvent.change(ajuste.getByLabelText("Tipo de ajuste"), { target: { value: "-1" } });
+  fireEvent.change(ajuste.getByLabelText("Monto del ajuste en COP"), { target: { value: "10000" } });
+  fireEvent.change(ajuste.getByLabelText("Motivo"), { target: { value: "Ajuste autorizado" } });
+  expect(ajuste.getByText("Saldo después del cambio").nextElementSibling).toHaveTextContent(/70[.,]000 COP/);
+  fireEvent.click(ajuste.getByRole("button", { name: "Realizar ajuste" }));
+  expect(await screen.findByText("Ajuste registrado.")).toBeVisible();
+  expect(guardar).toHaveBeenCalledWith(expect.objectContaining({
+    accion: "ajustar", monto: -10000, motivo: "Ajuste autorizado",
+  }));
+});
+
 it("muestra el arqueo, confirma la jornada y navega al historial sin reenviar los totales", async () => {
   const vista = cajaPrueba();
   const guardar = vi.fn(() => {
@@ -112,6 +148,44 @@ it("avisa si cambian los importes tras el corte y omite el aviso por una simple 
   vista.seleccion!.saldo = 0;
   fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
   expect(await screen.findByText(/Los importes cambiaron después del corte/)).toBeVisible();
+});
+
+it("explica la conciliación pendiente y oculta los controles administrativos al cobrador", async () => {
+  const vista = cajaPrueba();
+  simularCaja(vista, vi.fn());
+  const { unmount } = render(<CajaClient esAdmin />);
+  const cerrar = await masAcciones("Cerrar caja");
+  expect(cerrar.getByRole("alert")).toHaveTextContent(/80[.,]000 COP por entregar/);
+  expect(cerrar.queryByLabelText("Motivo")).not.toBeInTheDocument();
+  unmount();
+  render(<CajaClient esAdmin={false} />);
+  expect(await screen.findByRole("button", { name: "Historial de cierres" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /acciones de caja|Cerrar jornada|Registrar entrega/ })).not.toBeInTheDocument();
+});
+
+it("cierra y reabre una caja conciliada con motivo obligatorio", async () => {
+  const vista = cajaPrueba();
+  vista.seleccion!.saldo = 0;
+  const guardar = vi.fn((b: Record<string, unknown>) => {
+    vista.seleccion!.cerrada = b.accion === "cerrar";
+    vista.seleccion!.revision++;
+  });
+  simularCaja(vista, guardar);
+  render(<CajaClient esAdmin />);
+  const cerrar = await masAcciones("Cerrar caja");
+  fireEvent.change(cerrar.getByLabelText("Motivo"), { target: { value: "Última ruta" } });
+  fireEvent.click(cerrar.getByRole("button", { name: "Cerrar caja definitivamente" }));
+  const reabrir = await screen.findByRole("button", { name: "Reabrir caja" });
+  expect(screen.queryByRole("button", { name: "Registrar entrega" })).not.toBeInTheDocument();
+  fireEvent.click(reabrir);
+  const modal = within(screen.getByRole("dialog"));
+  expect(modal.getByLabelText("Motivo")).toBeRequired();
+  fireEvent.change(modal.getByLabelText("Motivo"), { target: { value: "Nueva ruta" } });
+  fireEvent.click(modal.getByRole("button", { name: "Reabrir caja" }));
+  expect(await screen.findByRole("button", { name: "Registrar entrega" })).toBeEnabled();
+  expect(guardar).toHaveBeenLastCalledWith(expect.objectContaining({
+    accion: "reabrir", revision: 3, motivo: "Nueva ruta",
+  }));
 });
 
 it("envía solamente los datos autorizados cuando el cobrador cambia de contrato un pago", async () => {

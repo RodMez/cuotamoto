@@ -1,8 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, CalendarCheck, CircleAlert, RefreshCw, Wallet } from "lucide-react";
+import {
+  ArrowDownLeft, ArrowUpRight, CalendarCheck, CircleAlert, Ellipsis, History, LockKeyhole, PencilLine,
+  RefreshCw, SlidersHorizontal, Wallet,
+} from "lucide-react";
 import { Empty, Field, LoadingPanel } from "@/components/admin/ui";
 import { fmtCOP, fmtFecha, uid } from "@/lib/utils";
 import type { CajaVista } from "@/server/db/caja";
@@ -19,6 +22,52 @@ const movimientos: Record<Movimiento["tipo"], string> = {
 const fechaRegistro = new Intl.DateTimeFormat("es-CO", {
   timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short",
 });
+
+function MasAcciones({ iniciar, verCierres }: {
+  iniciar: (tipo: AccionCaja) => void; verCierres: () => void;
+}) {
+  const [abierto, setAbierto] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const boton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!abierto) return;
+    function cerrar(e: PointerEvent) {
+      if (!panel.current?.contains(e.target as Node)) setAbierto(false);
+    }
+    document.addEventListener("pointerdown", cerrar);
+    return () => document.removeEventListener("pointerdown", cerrar);
+  }, [abierto]);
+
+  return (
+    <div className="relative" ref={panel} onKeyDown={(e) => {
+      if (e.key === "Escape") { setAbierto(false); boton.current?.focus(); }
+    }}>
+      <button ref={boton} className="btn btn-ghost h-full px-3!" aria-label="Más acciones de caja" aria-expanded={abierto}
+        onClick={() => setAbierto(!abierto)}>
+        <Ellipsis size={20} aria-hidden />
+      </button>
+      {abierto && <div className="card absolute right-0 z-10 mt-2 grid w-60 p-1.5 shadow-lg" onClick={() => {
+        setAbierto(false);
+        boton.current?.focus();
+      }}>
+        <button className="btn btn-text !justify-start" onClick={() => iniciar("corregir_apertura")}>
+          <PencilLine size={17} aria-hidden />Corregir apertura
+        </button>
+        <button className="btn btn-text !justify-start" onClick={() => iniciar("ajustar")}>
+          <SlidersHorizontal size={17} aria-hidden />Realizar ajuste
+        </button>
+        <button className="btn btn-text !justify-start" onClick={verCierres}>
+          <History size={17} aria-hidden />Historial de cierres
+        </button>
+        <div className="mt-1 border-t border-line pt-1">
+          <button className="btn btn-text w-full !justify-start text-negative!" onClick={() => iniciar("cerrar")}>
+            <LockKeyhole size={17} aria-hidden />Cerrar caja
+          </button>
+        </div>
+      </div>}
+    </div>
+  );
+}
 
 function Historial({ caja, esAdmin, onRevertir, cambiarPagina }: {
   caja: CajaVista; esAdmin: boolean; onRevertir: (entrega: Movimiento) => void; cambiarPagina: (pagina: number) => void;
@@ -175,7 +224,11 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
                     onClick={() => iniciar("cerrar_jornada")}>
                     <CalendarCheck size={17} aria-hidden className="max-sm:hidden" />Cerrar jornada
                   </button>}
+                  <MasAcciones key={caja.cobradorId} iniciar={iniciar} verCierres={() => cambiarVista(true)} />
                 </div>
+              )}
+              {esAdmin && caja.cerrada && activo && (
+                <button className="btn btn-primary" onClick={() => iniciar("reabrir")}>Reabrir caja</button>
               )}
             </div>
             {caja.cerrada && <p className="notice notice-warning">
@@ -231,7 +284,7 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
         onClose={() => setAccion(null)} onDone={(mensaje) => {
           setAccion(null);
           setAviso(mensaje);
-          cambiarVista(accion.tipo === "cerrar_jornada");
+          cambiarVista(accion.tipo === "cerrar_jornada" || accion.tipo === "cerrar" || accion.tipo === "reabrir");
           setRefrescar((v) => v + 1);
         }} />}
       </div>
