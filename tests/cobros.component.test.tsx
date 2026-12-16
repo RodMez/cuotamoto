@@ -74,6 +74,28 @@ it("distingue contratos de la misma placa y consulta el saldo solo al abrir la f
   expect(JSON.parse(String(envio?.[1]?.body))).toMatchObject({ contractId: "actual", monto: "20000" });
 });
 
+it("muestra las cajas cerradas y selecciona al único cobrador disponible", async () => {
+  navegacion.consulta = "contrato=actual";
+  const cobradores = [{ id: "a", nombre: "Luz", cerrada: true }, { id: "b", nombre: "Luis", cerrada: false }];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+    url === "/api/vehicles" ? { ...base, cobradores } : { ledger: [] },
+  )));
+  render(<DashboardClient rol="admin" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Registrar pago" }));
+  expect(screen.getByRole("option", { name: /Luz · caja cerrada/ })).toBeDisabled();
+  expect(screen.getByLabelText("Cobrador que recibió el dinero")).toHaveValue("b");
+});
+
+it("impide iniciar un pago si la caja del cobrador está cerrada", async () => {
+  navegacion.consulta = "contrato=actual";
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+    url === "/api/vehicles" ? { ...base, miCajaCerrada: true } : { ledger: [] },
+  )));
+  render(<DashboardClient rol="cobrador" />);
+  expect(await screen.findByRole("link", { name: "Ir a Caja" })).toHaveAttribute("href", "/caja");
+  expect(screen.queryByRole("button", { name: "Registrar pago" })).not.toBeInTheDocument();
+});
+
 it("recupera la lista con un aviso cuando un enlace apunta a un contrato ausente", async () => {
   navegacion.consulta = "contrato=ausente";
   const fetchMock = vi.fn(async () => Response.json(base));

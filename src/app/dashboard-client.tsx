@@ -21,6 +21,7 @@ type Base = {
   contracts: Contrato[];
   clients: { id: string; nombre: string }[];
   cobradores?: CobradorPago[];
+  miCajaCerrada?: boolean;
 };
 type ContratoVista = Contrato & { placa: string; conductor: string; vehiculo?: Vehiculo };
 
@@ -39,11 +40,12 @@ function EstadoContrato({ activo }: { activo: number }) {
   return <span className={activo === 1 ? "badge badge-ok" : "badge"}>{activo === 1 ? "Activo" : "Histórico"}</span>;
 }
 
-function LedgerPanel({ contrato, rol, contratos, cobradores }: {
+function LedgerPanel({ contrato, rol, contratos, cobradores, miCajaCerrada }: {
   contrato: ContratoVista;
   rol: Role;
   contratos: ContratoVista[];
   cobradores: CobradorPago[];
+  miCajaCerrada?: boolean;
 }) {
   const hoy = hoyBogota();
   const { datos, error, recargar } = useDatos<{ ledger: LedgerRow[] }>(`/api/ledger?contractId=${encodeURIComponent(contrato.id)}`);
@@ -60,6 +62,7 @@ function LedgerPanel({ contrato, rol, contratos, cobradores }: {
   const generacion = useOperacion();
   const esAdmin = rol === "admin";
   const operador = esAdmin || rol === "cobrador";
+  const sinCajaDisponible = esAdmin && cobradores.length > 0 && cobradores.every((c) => c.cerrada);
   const permiteCuotaInicial = esAdmin && (!ledger.length || fecha > ledger[0].fecha);
   const { deuda, credito, pend, recaudo } = panelKpis(ledger, { saldoInicial: contrato.saldoInicial, hoy });
   const diaHoy = ledger.find((dia) => dia.fecha === hoy);
@@ -93,7 +96,13 @@ function LedgerPanel({ contrato, rol, contratos, cobradores }: {
                 <dd className="metric-value mt-1">{fmtCOP(credito)}</dd>
               </div>
             </dl>
-            {operador && (
+            {miCajaCerrada || sinCajaDisponible ? (
+              <p className="notice notice-warning mt-5">
+                {miCajaCerrada ? "Tu caja está cerrada. Solicita la reapertura al administrador."
+                  : "Las cajas de los cobradores activos están cerradas."}{" "}
+                <Link href="/caja" className="font-semibold underline">Ir a Caja</Link>
+              </p>
+            ) : operador && (
               <button
                 className="btn btn-accent mt-5 !min-h-12 w-full sm:w-auto"
                 onClick={() => { setAviso(""); setModal({ tipo: "nuevo", operacionId: uid() }); }}
@@ -286,7 +295,7 @@ export default function DashboardClient({ rol }: { rol: Role }) {
                   </div>
                 </div>
                 <LedgerPanel key={contrato.id} contrato={contrato} rol={rol} contratos={contratos}
-                  cobradores={rol === "admin" ? datos.cobradores ?? [] : []} />
+                  cobradores={rol === "admin" ? datos.cobradores ?? [] : []} miCajaCerrada={datos.miCajaCerrada} />
               </section>
             )}
           </div>

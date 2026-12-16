@@ -20,7 +20,7 @@ function MedioPago({ valor, onChange }: { valor: string; onChange: (valor: strin
 }
 
 type ModalProps = { onClose: () => void; onDone: (mensaje: string) => void };
-export type CobradorPago = { id: string; nombre: string | null };
+export type CobradorPago = { id: string; nombre: string | null; cerrada?: boolean };
 
 export function NuevoPago({
   contractId, placa, conductor, cuota, deuda, hoy, cobradores, operacionId, onClose, onDone,
@@ -32,7 +32,8 @@ export function NuevoPago({
   const [monto, setMonto] = useState("");
   const [metodo, setMetodo] = useState("efectivo");
   const [nota, setNota] = useState("");
-  const [cobradorId, setCobrador] = useState(cobradores.length === 1 ? cobradores[0].id : "");
+  const disponibles = cobradores.filter((c) => !c.cerrada);
+  const [cobradorId, setCobrador] = useState(disponibles.length === 1 ? disponibles[0].id : "");
   return (
     <Modal title="Registrar pago" onClose={() => { if (!op.guardando) onClose(); }}>
       <div className="rounded-xl bg-surface-alt p-3">
@@ -59,7 +60,9 @@ export function NuevoPago({
           <Field label="Cobrador que recibió el dinero">
             <select className="input w-full" value={cobradorId} onChange={(e) => setCobrador(e.target.value)} required>
               <option value="" disabled>Selecciona un cobrador</option>
-              {cobradores.map((c) => <option key={c.id} value={c.id}>{c.nombre ?? "Cobrador"}</option>)}
+              {cobradores.map((c) => <option key={c.id} value={c.id} disabled={c.cerrada}>
+                {c.nombre ?? "Cobrador"}{c.cerrada ? " · caja cerrada" : ""}
+              </option>)}
             </select>
           </Field>
         )}
