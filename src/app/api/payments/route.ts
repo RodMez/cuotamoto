@@ -3,7 +3,7 @@ import { hoyBogota, nowISO, uid } from "@/lib/utils";
 import { requireRole, type Identity } from "@/server/authz";
 import { db } from "@/server/db";
 import { audit } from "@/server/db/audit";
-import { aperturaCaja, cobroEnCaja, validarDiferenciaCaja } from "@/server/db/caja";
+import { cobroEnCaja, validarCajaPago } from "@/server/db/caja";
 import { ensurePaymentDayInTx, type Tx } from "@/server/db/ensure";
 import { cajaMovimientos, contracts, payments, users } from "@/server/db/schema";
 import {
@@ -85,12 +85,13 @@ export async function POST(req: Request) {
       const fecha = hoyBogota();
       validarContrato(tx, datos.contractId, fecha);
       const cobradorId = receptorPago(tx, me, solicitado);
+      const enCaja = cobradorId && validarCajaPago(tx, cobradorId, datos.monto);
       const row = {
         ...datos, id: uid(), fecha, createdBy: me.id, createdAt: nowISO(), cobradorId, revision: 0, anuladoEn: null,
       };
       ensurePaymentDayInTx(tx, datos.contractId, fecha);
       tx.insert(payments).values({ ...row, operacionId, huellaOperacion: huella }).run();
-      if (cobradorId && aperturaCaja(tx, cobradorId)) {
+      if (cobradorId && enCaja) {
         tx.insert(cajaMovimientos).values({
           id: uid(), cobradorId, tipo: "cobro", monto: row.monto, fecha, creadoEn: row.createdAt,
           pagoId: row.id, actorId: me.id,
@@ -157,7 +158,7 @@ function corregirPago(me: Identity, id: string, b: Record<string, unknown>, desd
     const cobro = cobroEnCaja(tx, pago.id);
     if (cobro) {
       const delta = (accion === "anular" ? 0 : nuevo.monto) - pago.monto;
-      validarDiferenciaCaja(tx, cobro.cobradorId, delta, b.diferenciaConfirmada, motivo);
+      validarCajaPago(tx, cobro.cobradorId, delta, b.diferenciaConfirmada, motivo);
       tx.insert(cajaMovimientos).values({
         id: uid(), cobradorId: cobro.cobradorId, tipo: accion === "anular" ? "anulacion_pago" : "ajuste_pago",
         monto: delta, fecha: hoyBogota(), creadoEn: ahora, actorId: me.id, pagoId: pago.id, motivo,

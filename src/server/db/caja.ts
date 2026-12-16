@@ -58,32 +58,29 @@ export function arqueoJornada(
   };
 }
 
-export function aperturaCaja(tx: Tx, cobradorId: string) {
-  return tx.select().from(mov).where(and(
-    eq(mov.cobradorId, cobradorId),
-    eq(mov.tipo, "apertura"),
-  )).get();
+export function validarCajaPago(
+  tx: Tx, cobradorId: string, delta: number, diferenciaConfirmada?: unknown, motivo?: unknown,
+) {
+  const estado = tx.select({
+    abierta: sql<boolean>`count(case when ${mov.tipo} = 'apertura' then 1 end) > 0`.mapWith(Boolean),
+    cerrada: cajaCerrada,
+    saldo: sql<number>`coalesce(sum(${mov.monto}), 0)`,
+  }).from(mov).where(eq(mov.cobradorId, cobradorId)).get()!;
+  if (estado.cerrada) throw new MutationError(409, "La caja está cerrada. Un administrador debe reabrirla antes de operar.");
+  validarDiferenciaCaja(estado.saldo, delta, diferenciaConfirmada, motivo);
+  return estado.abierta;
 }
 
 export function cobroEnCaja(tx: Tx, pagoId: string) {
-  return tx.select().from(mov).where(and(
-    eq(mov.pagoId, pagoId),
-    eq(mov.tipo, "cobro"),
-  )).get();
+  return tx.select().from(mov).where(and(eq(mov.pagoId, pagoId), eq(mov.tipo, "cobro"))).get();
 }
 
 export function validarDiferenciaCaja(
-  tx: Tx,
-  cobradorId: string,
-  delta: number,
-  diferenciaConfirmada: unknown,
-  motivo: unknown,
+  saldo: number, delta: number, diferenciaConfirmada: unknown, motivo: unknown,
 ) {
-  if (delta >= 0) return;
-  const { saldo } = tx.select({ saldo: sql<number>`coalesce(sum(${mov.monto}), 0)` })
-    .from(mov).where(eq(mov.cobradorId, cobradorId)).get()!;
+  if (!Number.isSafeInteger(saldo + delta)) throw new MutationError(400, "El saldo supera el importe permitido");
   const diferencia = -(saldo + delta);
-  if (diferencia <= 0) return;
+  if (delta >= 0 || diferencia <= 0) return;
   if (diferenciaConfirmada !== diferencia) {
     throw new MutationError(409, "Esta operación deja una diferencia por conciliar", {
       codigo: "DIFERENCIA_CAJA", diferencia,
