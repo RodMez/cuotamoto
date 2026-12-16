@@ -59,6 +59,61 @@ it("pide confirmar el importe por conciliar y refresca la Caja al guardar", asyn
   });
 });
 
+function simularCaja(vista: CajaVista, guardar: (peticion: Record<string, unknown>) => void) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      guardar(JSON.parse(String(init.body)));
+      return Response.json({ ok: true });
+    }
+    return Response.json({ ...vista, soloCierres: url.includes("vista=cierres") });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+it("muestra el arqueo, confirma la jornada y navega al historial sin reenviar los totales", async () => {
+  const vista = cajaPrueba();
+  const guardar = vi.fn(() => {
+    vista.corteHoy = vista.arqueo;
+    vista.arqueo = null;
+    vista.seleccion!.ultimoCorte = vista.hoy;
+    vista.seleccion!.revision++;
+    vista.movimientos = [{
+      id: "corte1", tipo: "cierre_jornada", monto: 0, fecha: vista.hoy, creadoEn: "2026-12-15T01:00:00Z",
+      registradoPor: "Admin", arqueo: vista.corteHoy, motivo: null, metodo: null, placa: null, revertida: false,
+    }];
+  });
+  const cargar = simularCaja(vista, guardar);
+  render(<CajaClient esAdmin />);
+  fireEvent.click(await screen.findByRole("button", { name: "Cerrar jornada" }));
+  const dialogo = within(screen.getByRole("dialog"));
+  expect(dialogo.getByText("Cobros · nequi").nextElementSibling).toHaveTextContent(/80[.,]000 COP/);
+  fireEvent.click(dialogo.getByRole("button", { name: "Cerrar jornada" }));
+  expect(await screen.findByText("Cierre de jornada")).toBeVisible();
+  expect(guardar).toHaveBeenCalledWith({
+    accion: "cerrar_jornada", cobradorId: "cobrador-1", operacionId: expect.any(String), revision: 2, fecha: vista.hoy,
+  });
+  expect(cargar).toHaveBeenCalledWith(expect.stringContaining("vista=cierres"), expect.any(Object));
+  expect(screen.queryByRole("button", { name: "Cerrar jornada" })).not.toBeInTheDocument();
+  expect(screen.getByText("Total esperado")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Registrar entrega" })).toBeEnabled();
+});
+
+it("avisa si cambian los importes tras el corte y omite el aviso por una simple reapertura", async () => {
+  const vista = cajaPrueba();
+  vista.seleccion!.revision = 5;
+  vista.corteHoy = vista.arqueo;
+  vista.arqueo = null;
+  simularCaja(vista, vi.fn());
+  render(<CajaClient esAdmin />);
+  const aviso = await screen.findByText(/Jornada cerrada hoy/);
+  expect(aviso).not.toHaveTextContent("Los importes cambiaron");
+  vista.seleccion!.entregadoHoy = 80000;
+  vista.seleccion!.saldo = 0;
+  fireEvent.click(screen.getByRole("button", { name: "Actualizar" }));
+  expect(await screen.findByText(/Los importes cambiaron después del corte/)).toBeVisible();
+});
+
 it("envía solamente los datos autorizados cuando el cobrador cambia de contrato un pago", async () => {
   const guardar = vi.fn(async () => Response.json({ ok: true }));
   vi.stubGlobal("fetch", guardar);

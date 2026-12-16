@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowDownLeft, ArrowUpRight, CircleAlert, RefreshCw, Wallet } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, CalendarCheck, CircleAlert, RefreshCw, Wallet } from "lucide-react";
 import { Empty, Field, LoadingPanel } from "@/components/admin/ui";
 import { fmtCOP, fmtFecha, uid } from "@/lib/utils";
 import type { CajaVista } from "@/server/db/caja";
 import type { AccionCaja } from "@/server/db/operaciones-caja";
-import { CajaFormulario, type Movimiento, type SolicitudCaja } from "./formulario-caja";
+import { CajaFormulario, ResumenArqueo, type Movimiento, type SolicitudCaja } from "./formulario-caja";
 
 const movimientos: Record<Movimiento["tipo"], string> = {
   apertura: "Apertura de caja", cobro: "Cobro", ajuste_pago: "Corrección de pago",
@@ -25,12 +25,12 @@ function Historial({ caja, esAdmin, onRevertir, cambiarPagina }: {
 }) {
   return (
     <section className="card card-pad space-y-3" aria-labelledby="movimientos-titulo">
-      <h2 className="text-lg" id="movimientos-titulo">Movimientos de caja</h2>
-      {caja.movimientos.length === 0 && <p className="text-muted">Aún no hay movimientos.</p>}
+      <h2 className="text-lg" id="movimientos-titulo">{caja.soloCierres ? "Historial de cierres" : "Movimientos de caja"}</h2>
+      {caja.movimientos.length === 0 && <p className="text-muted">{caja.soloCierres ? "Aún no hay cierres." : "Aún no hay movimientos."}</p>}
       <ul className="divide-y divide-line">
         {caja.movimientos.map((m) => {
           const desc = [fmtFecha(m.fecha), m.placa, m.metodo, m.registradoPor].filter(Boolean).join(" · ");
-          const Icon = m.monto < 0 ? ArrowUpRight : m.monto > 0 ? ArrowDownLeft : Wallet;
+          const Icon = m.arqueo ? CalendarCheck : m.monto < 0 ? ArrowUpRight : m.monto > 0 ? ArrowDownLeft : Wallet;
           return (
             <li key={m.id} className="flex flex-wrap items-start gap-2 py-3 sm:gap-3">
               <span className="item-icon max-sm:hidden"><Icon size={18} aria-hidden /></span>
@@ -38,9 +38,15 @@ function Historial({ caja, esAdmin, onRevertir, cambiarPagina }: {
                 <p className="font-semibold">{movimientos[m.tipo]}{m.revertida && <span className="badge ml-1">Revertida</span>}</p>
                 <p className="break-words text-sm text-muted">{desc}</p>
                 {m.motivo && <p className="break-words text-sm text-muted">{m.motivo}</p>}
-                {(m.tipo === "entrega" || m.tipo === "reversion_entrega") && (
-                  <p className="text-xs text-muted">Registro {fechaRegistro.format(new Date(m.creadoEn))}</p>
-                )}
+                {m.tipo !== "cobro" && <p className="text-xs text-muted">
+                  Registro {fechaRegistro.format(new Date(m.creadoEn))}
+                </p>}
+                {m.arqueo && <details className="mt-2 max-w-lg" open={caja.soloCierres}>
+                  <summary className="cursor-pointer py-1 text-sm font-semibold text-primary">
+                    Arqueo · {fmtCOP(Math.abs(m.arqueo.saldo))} {m.arqueo.saldo < 0 ? "por conciliar" : "por entregar"}
+                  </summary>
+                  <ResumenArqueo arqueo={m.arqueo} />
+                </details>}
               </div>
               <div className="max-w-[52%] shrink-0 text-right">
                 {(m.monto !== 0 || m.tipo === "apertura") && (
@@ -75,10 +81,12 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
   const [accion, setAccion] = useState<SolicitudCaja | null>(null);
+  const [soloCierres, setSoloCierres] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams({ pagina: String(pagina) });
     if (cobradorId) params.set("cobradorId", cobradorId);
+    if (soloCierres) params.set("vista", "cierres");
     let pendiente: AbortController | undefined;
     function cargar() {
       pendiente?.abort();
@@ -102,10 +110,18 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
       pendiente?.abort();
       window.removeEventListener("focus", cargar);
     };
-  }, [cobradorId, pagina, refrescar]);
+  }, [cobradorId, pagina, refrescar, soloCierres]);
 
   const caja = !cobradorId || datos?.seleccion?.cobradorId === cobradorId ? datos?.seleccion : undefined;
-  const historialVisible = datos?.pagina === pagina && caja;
+  const historialVisible = datos?.pagina === pagina && datos.soloCierres === soloCierres && caja;
+  const activo = caja?.activo === 1 && caja.rol === "cobrador";
+  const corte = datos?.corteHoy;
+  const cambioTrasCorte = corte && caja && (caja.saldo !== corte.saldo || caja.entregadoHoy !== corte.entregado
+    || caja.cobradoHoy !== corte.cobros.reduce((total, cobro) => total + cobro.monto, 0));
+  function cambiarVista(cierres: boolean) {
+    setPagina(1);
+    setSoloCierres(cierres);
+  }
   function iniciar(tipo: AccionCaja, entrega?: Movimiento) {
     if (!caja || !datos) return;
     setAccion({ tipo, operacionId: uid(), caja, entrega, hoy: datos.hoy, arqueo: datos.arqueo });
@@ -113,7 +129,7 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
   return (
     <>
       <header className="page-header">
-        <div><h1>Caja</h1><p>{esAdmin ? "Consulta los saldos y registra las entregas de cada cobrador." : "Revisa tus cobros, entregas y saldo por entregar."}</p></div>
+        <div><h1>Caja</h1><p>{esAdmin ? "Gestiona las entregas, los ajustes y los cierres de cada cobrador." : "Revisa tus cobros, entregas y saldo por entregar."}</p></div>
         <button className="btn btn-ghost" onClick={() => setRefrescar((v) => v + 1)}><RefreshCw size={17} aria-hidden />Actualizar</button>
       </header>
       <div className="max-w-5xl space-y-4">
@@ -121,12 +137,12 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
         <div className="card card-pad max-w-md">
           <Field label="Cobrador">
             <select className="input w-full" value={cobradorId || datos.seleccion?.cobradorId || ""} onChange={(e) => {
-              setPagina(1);
+              cambiarVista(false);
               setAviso("");
               setCobrador(e.target.value);
             }}>
               {datos.cajas.map((c) => <option key={c.cobradorId} value={c.cobradorId}>
-                {c.nombre}{!c.activo || c.rol !== "cobrador" ? " · fuera de servicio" : ""}
+                {c.nombre}{c.cerrada ? " · cerrada" : ""}{!c.activo || c.rol !== "cobrador" ? " · fuera de servicio" : ""}
               </option>)}
             </select>
           </Field>
@@ -144,11 +160,28 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
         <>
           <section className="space-y-3" aria-label="Resumen de caja">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-lg">{caja.nombre}</h2><p className="text-sm text-muted">Abierta el {fmtFecha(caja.apertura)}</p></div>
-              {esAdmin && !caja.cerrada && <button className="btn btn-primary" onClick={() => iniciar("registrar_entrega")}>
-                Registrar entrega
-              </button>}
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="break-words text-lg">{caja.nombre}</h2>
+                  <span className={caja.cerrada ? "badge" : "badge badge-ok"}>{caja.cerrada ? "Cerrada" : "Abierta"}</span>
+                </div>
+                <p className="text-sm text-muted">Apertura del {fmtFecha(caja.apertura)} · {fmtCOP(caja.montoApertura)}</p>
+              </div>
+              {esAdmin && !caja.cerrada && (
+                <div className="ml-auto flex w-full justify-end gap-2 sm:w-auto">
+                  <button className="btn btn-primary max-sm:flex-auto max-sm:px-2! max-sm:text-sm!"
+                    onClick={() => iniciar("registrar_entrega")}>Registrar entrega</button>
+                  {!corte && <button className="btn btn-ghost max-sm:flex-auto max-sm:px-2! max-sm:text-sm!"
+                    onClick={() => iniciar("cerrar_jornada")}>
+                    <CalendarCheck size={17} aria-hidden className="max-sm:hidden" />Cerrar jornada
+                  </button>}
+                </div>
+              )}
             </div>
+            {caja.cerrada && <p className="notice notice-warning">
+              {esAdmin && !activo ? "Para reabrir la caja se necesita un cobrador activo."
+                : "Caja cerrada. Los cobros y movimientos están bloqueados hasta la reapertura."}
+            </p>}
             <dl className="grid grid-cols-2 gap-3 lg:grid-cols-[1.45fr_1fr_1fr]">
               <div className="balance-card col-span-2 lg:col-span-1">
                 <dt className="metric-label">Saldo por entregar</dt>
@@ -169,7 +202,17 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
                 <CircleAlert size={19} aria-hidden /><span>Por conciliar</span><strong className="ml-auto">{fmtCOP(-caja.saldo)}</strong>
               </div>
             )}
+            {corte && <p className="notice notice-ok">
+              Jornada cerrada hoy. El saldo al corte fue de {fmtCOP(corte.saldo)}.
+              {cambioTrasCorte && " Los importes cambiaron después del corte."}
+            </p>}
           </section>
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Ver historial de caja">
+            <button className={soloCierres ? "btn btn-ghost" : "btn btn-primary"} aria-pressed={!soloCierres}
+              onClick={() => cambiarVista(false)}>Movimientos</button>
+            <button className={soloCierres ? "btn btn-primary" : "btn btn-ghost"} aria-pressed={soloCierres}
+              onClick={() => cambiarVista(true)}>Historial de cierres</button>
+          </div>
           {historialVisible ? <Historial caja={datos} esAdmin={esAdmin} cambiarPagina={setPagina}
             onRevertir={(entrega) => iniciar("revertir_entrega", entrega)} />
             : <LoadingPanel label="Cargando movimientos…" />}
@@ -178,7 +221,7 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
         <div className="card card-pad space-y-3">
           <span className="item-icon"><Wallet size={20} aria-hidden /></span>
           <h2 className="text-lg">Caja por abrir</h2>
-          {esAdmin && caja.activo === 1 && caja.rol === "cobrador"
+          {esAdmin && activo
             ? <button className="btn btn-primary" onClick={() => iniciar("abrir")}>Abrir caja</button>
             : <p className="text-muted">La apertura se registra desde una cuenta administradora.</p>}
         </div>
@@ -188,7 +231,7 @@ export function CajaClient({ esAdmin }: { esAdmin: boolean }) {
         onClose={() => setAccion(null)} onDone={(mensaje) => {
           setAccion(null);
           setAviso(mensaje);
-          setPagina(1);
+          cambiarVista(accion.tipo === "cerrar_jornada");
           setRefrescar((v) => v + 1);
         }} />}
       </div>
