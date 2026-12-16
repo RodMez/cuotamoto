@@ -3,6 +3,8 @@ import { and, eq } from "drizzle-orm";
 import { hoyBogota, sumarDias, uid } from "@/lib/utils";
 import { db } from "@/server/db";
 import { cajaMovimientos, ledgerDays } from "@/server/db/schema";
+import * as auditoria from "@/server/db/audit";
+import { MutationError } from "@/server/mutation";
 import { ensureDays } from "@/server/db/ensure";
 import { getLedger } from "@/server/db/ledger";
 import type { Role } from "@/server/db/schema";
@@ -51,6 +53,12 @@ async function operar(accion: string, extras: Record<string, unknown> = {}) {
   return registrarCaja(req("caja", "POST", {
     accion, cobradorId, operacionId: uid(), revision: seleccion.revision, ...extras,
   }));
+}
+
+async function cierres() {
+  const res = await consultarCaja(req(`caja?cobradorId=${cobradorId}&vista=cierres`));
+  expect(res.status).toBe(200);
+  return res.json();
 }
 
 beforeAll(() => migrateTestDb());
@@ -194,6 +202,120 @@ describe("Administración de caja", () => {
     expect((await operar("ajustar", { ...ajuste, diferenciaConfirmada: 50 })).status).toBe(200);
     expect((await caja()).seleccion).toMatchObject({ saldo: -50, cerrada: false });
     expect((await operar("corregir_apertura", { monto: 0, motivo: "Recuento" })).status).toBe(409);
+    expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(200);
+    expect((await caja()).corteHoy.saldo).toBe(-50);
+  });
+
+  it("guarda un solo arqueo por fecha de Bogotá y arrastra también los cobros tardíos", async () => {
+    await abrir(100000);
+    const contractId = await fixture({ inicio: hoyBogota() });
+    await cobrar(contractId, 250000);
+    const nequi = await cobrar(contractId, 150000, { metodo: "nequi" });
+    await operar("registrar_entrega", { monto: 450000 });
+    const vista = await caja();
+    const corte = { fecha: vista.hoy, operacionId: uid(), revision: vista.seleccion.revision };
+    expect(corte.fecha).toBe("2026-12-14");
+    expect(vista.arqueo).toMatchObject({
+      saldoAnterior: 100000, posteriores: 0, entregado: 450000, saldo: 50000, ajustes: 0,
+      cobros: [{ metodo: "efectivo", monto: 250000 }, { metodo: "nequi", monto: 150000 }],
+    });
+    const res = await operar("cerrar_jornada", { ...corte, saldo: 0, arqueo: { saldo: 0 } });
+    expect(res.status).toBe(200);
+    const id = (await res.json()).movimientoId;
+    expect((await operar("cerrar_jornada", corte)).status).toBe(200);
+    expect((await operar("cerrar_jornada", { fecha: vista.hoy })).status).toBe(409);
+    expect((await caja()).seleccion).toMatchObject({ saldo: 50000, cerrada: false, ultimoCorte: vista.hoy });
+    expect((await caja()).corteHoy).toEqual(vista.arqueo);
+    expect((await auditByAccion("cerrar_jornada_caja")).filter((r) => r.entidadId === id)).toHaveLength(1);
+
+    await cobrar(contractId, 30000);
+    vi.setSystemTime(new Date("2026-12-15T05:00:00Z"));
+    expect((await operar("cerrar_jornada", { fecha: vista.hoy })).status).toBe(409);
+    expect((await corregirPago(req("payments", "PATCH", {
+      id: nequi.id, revision: 0, monto: 160000, metodo: "efectivo", motivo: "Recibo revisado",
+    }))).status).toBe(200);
+    const siguiente = await caja();
+    expect(siguiente.corteHoy).toBeNull();
+    expect(siguiente.arqueo).toMatchObject({
+      saldoAnterior: 50000, posteriores: 30000, cobros: [], ajustes: 10000, entregado: 0, saldo: 90000,
+    });
+    expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(200);
+    const historial = await cierres();
+    expect(historial.movimientos).toHaveLength(2);
+    expect(historial.movimientos[0].arqueo).toEqual(siguiente.arqueo);
+    expect(historial.movimientos[1]).toMatchObject({ id, monto: 0, arqueo: vista.arqueo });
+    expect((await caja()).seleccion.saldo).toBe(90000);
+  });
+
+  it("rechaza un arqueo desactualizado y usa los cobros corregidos del mismo día solo una vez", async () => {
+    await abrir();
+    const contractId = await fixture({ inicio: hoyBogota() });
+    const cobro = await cobrar(contractId, 40000, { metodo: "nequi" });
+    const { seleccion } = await caja();
+    await corregirPago(req("payments", "PATCH", {
+      id: cobro.id, revision: 0, monto: 50000, metodo: "efectivo", motivo: "Recibo",
+    }));
+    expect((await operar("cerrar_jornada", { revision: seleccion.revision, fecha: hoyBogota() })).status).toBe(409);
+    expect((await cierres()).movimientos).toHaveLength(0);
+    expect((await caja()).arqueo).toMatchObject({
+      cobros: [{ metodo: "efectivo", monto: 50000 }], ajustes: 0, saldo: 50000,
+    });
+  });
+
+  it("concilia reversiones de entregas anteriores y conserva el acumulado si se omite un día", async () => {
+    await abrir(100000);
+    const recibo = await operar("registrar_entrega", { monto: 80000 });
+    const entregaId = (await recibo.json()).movimientoId;
+    expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(200);
+    vi.setSystemTime(new Date("2026-12-15T15:00:00Z"));
+    expect((await operar("revertir_entrega", { entregaId, motivo: "Recibo equivocado" })).status).toBe(200);
+    expect((await caja()).arqueo).toMatchObject({ saldoAnterior: 20000, posteriores: 80000, entregado: 0, saldo: 100000 });
+    expect((await cierres()).movimientos[0].arqueo).toMatchObject({ entregado: 80000, saldo: 20000 });
+    vi.setSystemTime(new Date("2026-12-16T15:00:00Z"));
+    expect((await caja()).arqueo).toMatchObject({ saldoAnterior: 100000, posteriores: 0, saldo: 100000 });
+  });
+
+  it("rechaza solicitudes incompletas o intentos de asignar un monto al cierre", async () => {
+    await abrir();
+    const enviar = (campos: Record<string, unknown>) => registrarCaja(req("caja", "POST", {
+      operacionId: uid(), cobradorId, ...campos,
+    }));
+    for (const campos of [
+      { accion: "cerrar_jornada", revision: 1 },
+      { accion: "cerrar_jornada", fecha: "2026-02-31", revision: 1 },
+      { accion: "ajustar", monto: 1000, motivo: "Sin revisión" },
+      { accion: "editar_saldo", monto: 50000, revision: 1 },
+    ]) expect((await enviar(campos)).status).toBe(400);
+    expect((await caja()).seleccion).toMatchObject({ revision: 1, saldo: 0, cerrada: false });
+  });
+
+  it("reserva las acciones al admin y limita la consulta de cierres al cobrador correspondiente", async () => {
+    await abrir();
+    await operar("cerrar_jornada", { fecha: hoyBogota() });
+    const otro = await mkUser("cobrador");
+    for (const rol of ["cobrador", "conductor", "viewer"] as const) {
+      como(cobradorId, rol);
+      for (const accion of ["corregir_apertura", "ajustar", "cerrar_jornada"]) {
+        expect((await registrarCaja(req("caja", "POST", { accion, cobradorId }))).status).toBe(403);
+      }
+      expect((await consultarCaja(req(`caja?cobradorId=${otro}&vista=cierres`))).status).toBe(403);
+      if (rol === "cobrador") expect((await cierres()).movimientos).toHaveLength(1);
+      else expect((await consultarCaja(req("caja?vista=cierres"))).status).toBe(403);
+    }
+  });
+
+  it("revierte el movimiento si falla la auditoría", async () => {
+    await abrir(100000);
+    const audit = vi.spyOn(auditoria, "audit").mockImplementationOnce(() => {
+      throw new MutationError(500, "Fallo de auditoría simulado");
+    });
+    try {
+      expect((await operar("cerrar_jornada", { fecha: hoyBogota() })).status).toBe(500);
+      expect((await caja()).seleccion).toMatchObject({ revision: 1, ultimoCorte: null, saldo: 100000 });
+      expect((await cierres()).movimientos).toHaveLength(0);
+    } finally {
+      audit.mockRestore();
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { esFechaValida, hoyBogota, nowISO, uid } from "@/lib/utils";
 import { enteroCOP, huellaOperacion, idOperacion, motivoRequerido, MutationError } from "@/server/mutation";
 import { audit } from "./audit";
-import { estadoCaja, validarDiferenciaCaja } from "./caja";
+import { arqueoJornada, estadoCaja, validarDiferenciaCaja } from "./caja";
 import type { Tx } from "./ensure";
 import { db } from "./index";
 import { cajaMovimientos as mov, users } from "./schema";
@@ -11,12 +11,12 @@ function leerOperacion(b: Record<string, unknown>) {
   const { accion, cobradorId } = b;
   if (!cobradorId || typeof cobradorId !== "string") throw new MutationError(400, "Selecciona un cobrador");
   if (accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega"
-    && accion !== "corregir_apertura" && accion !== "ajustar") {
+    && accion !== "corregir_apertura" && accion !== "ajustar" && accion !== "cerrar_jornada") {
     throw new MutationError(400, "Acción de caja inválida");
   }
   const operacionId = idOperacion(b.operacionId);
-  const fecha = accion === "registrar_entrega" ? b.fecha : undefined;
-  if (fecha !== undefined && (typeof fecha !== "string" || !esFechaValida(fecha))) {
+  const fecha = accion === "registrar_entrega" || accion === "cerrar_jornada" ? b.fecha : undefined;
+  if ((fecha !== undefined || accion === "cerrar_jornada") && (typeof fecha !== "string" || !esFechaValida(fecha))) {
     throw new MutationError(400, "Fecha de caja inválida");
   }
   const entregaId = accion === "revertir_entrega" ? b.entregaId : undefined;
@@ -29,7 +29,7 @@ function leerOperacion(b: Record<string, unknown>) {
     || ((accion === "registrar_entrega" || accion === "ajustar") && monto === 0)) {
     throw new MutationError(400, "Importe inválido para este movimiento");
   }
-  const requiereMotivo = accion !== "abrir" && accion !== "registrar_entrega";
+  const requiereMotivo = accion !== "abrir" && accion !== "registrar_entrega" && accion !== "cerrar_jornada";
   const motivo = requiereMotivo || b.motivo ? motivoRequerido(b.motivo) : null;
   const requiereRevision = accion !== "abrir" && accion !== "registrar_entrega" && accion !== "revertir_entrega";
   const revision = b.revision;
@@ -90,6 +90,10 @@ function movimiento(
     }
     case "ajustar":
       return { ...base, tipo: "ajuste", monto };
+    case "cerrar_jornada":
+      if (op.fecha !== hoy) throw new MutationError(409, "Cambió el día en Bogotá. Actualiza Caja.");
+      if (caja.ultimoCorte === hoy) throw new MutationError(409, "Ya se cerró la jornada de hoy");
+      return { ...base, tipo: "cierre_jornada", arqueo: arqueoJornada(tx, cobradorId, hoy, caja) };
   }
 }
 
