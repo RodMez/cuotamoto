@@ -101,12 +101,26 @@ export const payments = sqliteTable("payments", {
   index("idx_payment_contrato_fecha").on(t.contractId, t.fecha),
 ]);
 
+// El arqueo conserva los importes y medios de pago vistos al confirmar el corte.
+export type ArqueoCaja = {
+  revision: number;
+  saldoAnterior: number;
+  posteriores: number;
+  cobros: { metodo: string; monto: number }[];
+  ajustes: number;
+  entregado: number;
+  saldo: number;
+};
+
 // Los importes conservan su signo. Los ajustes y las reversiones se añaden al historial.
 export const cajaMovimientos = sqliteTable("caja_movimientos", {
   id: text("id").primaryKey(),
   cobradorId: text("cobrador_id").notNull().references(() => users.id),
   tipo: text("tipo", {
-    enum: ["apertura", "cobro", "ajuste_pago", "anulacion_pago", "entrega", "reversion_entrega"],
+    enum: [
+      "apertura", "cobro", "ajuste_pago", "anulacion_pago", "entrega", "reversion_entrega",
+      "correccion_apertura", "ajuste", "cierre_jornada", "cierre", "reapertura",
+    ],
   }).notNull(),
   monto: integer("monto").notNull(),
   fecha: text("fecha").notNull(),
@@ -115,10 +129,12 @@ export const cajaMovimientos = sqliteTable("caja_movimientos", {
   pagoId: text("pago_id").references(() => payments.id),
   entregaId: text("entrega_id"),
   motivo: text("motivo"),
+  arqueo: text("arqueo", { mode: "json" }).$type<ArqueoCaja>(),
   operacionId: text("operacion_id"),
   huellaOperacion: text("huella_operacion"),
 }, (t) => [
   uniqueIndex("uq_caja_apertura").on(t.cobradorId).where(sql`${t.tipo} = 'apertura'`),
+  uniqueIndex("uq_caja_cierre_jornada").on(t.cobradorId, t.fecha).where(sql`${t.tipo} = 'cierre_jornada'`),
   uniqueIndex("uq_caja_cobro").on(t.pagoId).where(sql`${t.tipo} = 'cobro'`),
   uniqueIndex("uq_caja_entrega_revertida").on(t.entregaId),
   uniqueIndex("uq_caja_operacion").on(t.actorId, t.operacionId),

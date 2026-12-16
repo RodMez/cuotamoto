@@ -1,0 +1,2 @@
+ALTER TABLE `caja_movimientos` ADD `arqueo` text;--> statement-breakpoint
+CREATE UNIQUE INDEX `uq_caja_cierre_jornada` ON `caja_movimientos` (`cobrador_id`,`fecha`) WHERE "caja_movimientos"."tipo" = 'cierre_jornada';

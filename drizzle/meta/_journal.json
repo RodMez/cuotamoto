@@ -29,6 +29,13 @@
       "when": 1797308666670,
       "tag": "0003_thin_silver_surfer",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797402811378,
+      "tag": "0004_woozy_vanisher",
+      "breakpoints": true
     }
   ]
 }

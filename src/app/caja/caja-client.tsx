@@ -16,6 +16,8 @@ type AccionCaja = { tipo: "abrir" | "registrar_entrega"; operacionId: string }
 const movimientos: Record<Movimiento["tipo"], string> = {
   apertura: "Apertura de caja", cobro: "Cobro", ajuste_pago: "Corrección de pago",
   anulacion_pago: "Pago anulado", entrega: "Entrega recibida", reversion_entrega: "Entrega revertida",
+  correccion_apertura: "Corrección de apertura", ajuste: "Ajuste de caja", cierre_jornada: "Cierre de jornada",
+  cierre: "Cierre definitivo", reapertura: "Reapertura de caja",
 };
 
 const fechaRegistro = new Intl.DateTimeFormat("es-CO", {
