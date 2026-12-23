@@ -2,6 +2,7 @@
 
 import { LogOut } from "lucide-react";
 import { signOut } from "next-auth/react";
+import { limpiarSyncSesion } from "./session-keep-alive";
 
 export function SignOut() {
   return (
@@ -10,7 +11,10 @@ export function SignOut() {
       type="button"
       title="Cerrar sesión"
       aria-label="Cerrar sesión"
-      onClick={() => void signOut({ redirectTo: "/login" })}
+      onClick={() => {
+        limpiarSyncSesion();
+        void signOut({ redirectTo: "/login" });
+      }}
     >
       <LogOut size={19} aria-hidden />
     </button>

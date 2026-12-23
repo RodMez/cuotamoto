@@ -6,6 +6,7 @@ import type { AdminSnapshot, Cli, ContractHealth, Ct, LedgerRow, Usuario, Veh } 
 
 async function fetchJSON(url: string, init?: RequestInit) {
   const r = await fetch(url, init);
+  if (r.status === 401) throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j?.error ?? `Error ${r.status}`);
   return j;

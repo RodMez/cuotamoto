@@ -14,6 +14,7 @@ export function useDatos<T>(url: string | null) {
     async function cargar(endpoint: string) {
       try {
         const res = await fetch(endpoint, { cache: "no-store", signal: controller.signal });
+        if (res.status === 401) throw new Error("Tu sesión venció. Inicia sesión de nuevo.");
         const datos = await res.json().catch(() => null);
         if (!res.ok || !datos) throw new Error(datos?.error ?? "No se pudo cargar la información.");
         if (!controller.signal.aborted) setResultado({ intento, url: endpoint, datos });

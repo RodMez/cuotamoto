@@ -3,6 +3,7 @@ import Link from "next/link";
 import { CircleUserRound, ClipboardList, LayoutDashboard, ReceiptText, Wallet } from "lucide-react";
 import type { Role } from "@/server/db/schema";
 import { Brand } from "./brand";
+import { SessionKeepAlive } from "./session-keep-alive";
 import { SignOut } from "./sign-out";
 
 const routes = [
@@ -29,6 +30,7 @@ export function AppShell({ rol, active, children }: {
   const single = links.length === 1 ? true : undefined;
   return (
     <div className="app-shell" data-single={single}>
+      <SessionKeepAlive />
       <a className="skip-link btn btn-primary" href="#contenido">Ir al contenido</a>
       <div className="app-rail">
         <Link href={rol === "conductor" ? "/mi-cuenta" : "/"} aria-label="Inicio de Rodavía">
